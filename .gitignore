@@ -1,0 +1,12 @@
+# Godot generated files
+.godot/
+
+# Temporary files
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
