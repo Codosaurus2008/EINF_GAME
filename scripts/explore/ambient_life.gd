@@ -147,6 +147,12 @@ func _near_dir(centre: Vector3, r: float) -> Vector3:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("ambient_life", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	if world == null:
 		return
 	delta = minf(delta, 0.05)

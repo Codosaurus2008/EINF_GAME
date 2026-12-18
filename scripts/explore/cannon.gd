@@ -7,6 +7,9 @@ extends Node3D
 ## rock wall) and Effects.impact() makes the explosion. Into the sea: a big splash and a water
 ## column (and a crater in the sea floor when it is shallow).
 ## One shot every 0.9 s; at most 4 shells in the air; shells never hit the capsule.
+## Every shell exploding in the sea (deeper than 1.5 m) sets off a tsunami that runs to the coasts
+## and floods the land. H fires a HEAVY shell (one every 8 s): a much bigger crater on land,
+## and in the sea a huge tsunami that floods a whole low island.
 
 const SPEED := 95.0
 const RANGE := 340.0
@@ -15,6 +18,8 @@ const POWER := 1.8               # (much bigger blasts: wider, deeper craters)
 
 var world: SphereWorld
 var cooldown := 0.0
+var heavy_cool := 0.0
+const HEAVY_INTERVAL := 8.0
 var shells: Array = []
 
 
@@ -26,14 +31,17 @@ func ready_to_fire() -> bool:
 	return cooldown <= 0.0 and shells.size() < 4
 
 
-func fire(from: Vector3, target: Vector3, carry: Vector3) -> bool:
-	if not ready_to_fire():
+func fire(from: Vector3, target: Vector3, carry: Vector3, heavy := false) -> bool:
+	if not ready_to_fire() or (heavy and heavy_cool > 0.0):
 		return false
 	cooldown = INTERVAL
+	if heavy:
+		heavy_cool = HEAVY_INTERVAL
 	var dir := (target - from).normalized()
 	var s := Shell.new()
 	s.world = world
 	s.cannon = self
+	s.heavy = heavy
 	s.vel = dir * SPEED + carry * 0.5
 	add_child(s)
 	s.global_position = from
@@ -47,7 +55,14 @@ func fire(from: Vector3, target: Vector3, carry: Vector3) -> bool:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("cannon", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	cooldown = maxf(0.0, cooldown - delta)
+	heavy_cool = maxf(0.0, heavy_cool - delta)
 
 
 ## Where a ray from `from` along `dir` meets the ground (or the sea), or Vector3.ZERO
@@ -87,14 +102,15 @@ class Shell:
 	var world: SphereWorld
 	var cannon: Cannon
 	var vel := Vector3.ZERO
+	var heavy := false
 	var travelled := 0.0
 	var trail: CPUParticles3D
 
 	func setup() -> void:
 		var core := MeshInstance3D.new()
 		var sm := SphereMesh.new()
-		sm.radius = 0.07
-		sm.height = 0.14
+		sm.radius = 0.13 if heavy else 0.07
+		sm.height = sm.radius * 2.0
 		sm.radial_segments = 10
 		sm.rings = 5
 		core.mesh = sm
@@ -149,6 +165,11 @@ class Shell:
 		for o: Array in w.obstacles_near(b):
 			var op: Vector3 = o[0]
 			if op.distance_to(b) < float(o[1]) + 0.1:
+				if o.size() > 3 and o[3] is Node3D and is_instance_valid(o[3]):
+					# a floating rock: the shell bursts on it (no crater in the ground below)
+					w.floater_hit(o[3], b, heavy)
+					_done()
+					return true
 				_explode(w.ground_point(op.normalized()), false)
 				return true
 		var r := b.length()
@@ -174,9 +195,12 @@ class Shell:
 			w.splash(surf, 4.5)
 			Effects.geyser(w, surf, b.normalized(), clampf(depth / 4.0, 0.5, 1.4))
 			w.add_ripple(surf, 2.5, 4.0)
-			w.water.add_blast(surf, clampf(0.6 + depth * 0.35, 0.6, 2.2))
+			w.water.add_blast(surf, clampf(0.6 + depth * 0.35, 0.6, 2.2) * (1.5 if heavy else 1.0))
 			w.play_sfx("crash", 0.9)
 			w.play_sfx("thunder", 0.6)
+			# every shell that explodes in the sea sets off a tsunami (the heavy one a much
+			# bigger one) - it runs to the coasts and floods the land
+			w.blast_tsunami(surf, depth, heavy)
 			# shallow water: the blast still digs into the sea floor
 			if depth < 3.5:
 				_explode(b.normalized() * gh, true)
@@ -189,7 +213,7 @@ class Shell:
 		var w := world
 		var u := p.normalized()
 		var rock: Color = w.terrain.zone_colors(u)[2]
-		w.blast(p, Cannon.POWER)
+		w.blast(p, Cannon.POWER * (1.8 if heavy else 1.0))
 		if wet:
 			Effects.splash(w, u * w.water_radius(), u, 1.5)
 		else:

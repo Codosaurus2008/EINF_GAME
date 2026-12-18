@@ -11,27 +11,34 @@ extends Node3D
 ## The explorer has a visible body (suit, helmet, backpack) with walk / run / jump / swim
 ## animations; in first person the head is hidden.
 
-## Sizes are final values (not multipliers): the explorer is about 60 cm tall (was 34 cm) -
+## Sizes are final values (not multipliers): the explorer is about 90 cm tall (was 60 cm) -
 ## body, eyes, collision radius, speeds, swimming depths and the cameras all match that size
-const MODEL_SCALE := 0.65       # the body model is built 0.92 m tall
-const WALK := 2.4
-const RUN := 4.8
-const JUMP := 5.4               # same push on every planet: low gravity = higher, longer jumps
+## (Dec 16: the explorer is 1.4 x bigger - about 1.26 m - on smaller planets; all body
+## sizes, depths and speeds below follow SIZE)
+const SIZE := 1.4
+const MODEL_SCALE := 0.975 * SIZE  # the body model is built 0.92 m tall
+const WALK := 3.4               # (Dec 2026: a calmer pace on the smaller planets; was 3.9)
+const RUN := 6.5
+const JUMP := 7.2               # same push on every planet: low gravity = higher, longer jumps
 const FALL_K := 1.35            # you come down a bit faster than you go up (snappy, not floaty)
-const STEP_UP := 0.2            # a ledge this much above your feet can be stepped / jumped onto
+const STEP_UP := 0.3 * SIZE            # a ledge this much above your feet can be stepped / jumped onto
 ## In the air you keep (and can build) more speed: a running jump covers about 7 m and reaches
 ## about 1.5 m high at normal gravity
 const AIR_BOOST := 1.4
-const EYE := 0.54
-const HEIGHT := 0.6
-const BODY_R := 0.15
+const EYE := 0.86 * SIZE               # (first person: eyes at the top of the helmet)
+const HEIGHT := 0.9 * SIZE
+const BODY_R := 0.22 * SIZE
 const KEY_TURN := 2.2
-const SWIM := 1.8
-const SWIM_FAST := 3.0
+const SWIM := 2.9
+const SWIM_FAST := 4.8
 const MAX_RISE := 1.35          # steepest slope you can walk up (height per metre)
-const SWIM_DEPTH := 0.42        # water deeper than this: you float and swim
+const SWIM_DEPTH := 0.63 * SIZE        # water deeper than this: you float and swim
+## (Dec 2026) on foot you can't go into water deeper than this - only riding an animal that swims
+## (capybara, goose ...) gets you across
+const WADE_MAX := 0.5 * SIZE
+var too_deep_t := 0.0           # > 0: you just tried to wade in too deep (the screen shows a hint)
 const SEABED_MAX := 7.0         # down to this depth you can stand and walk on the sea floor
-const FLOAT := 0.15             # body centre this far under the surface when floating
+const FLOAT := 0.22 * SIZE             # body centre this far under the surface when floating
 
 var world: SphereWorld
 var capsule: Node3D             # the parked capsule (you can't walk through it)
@@ -52,6 +59,7 @@ var dust_t := 0.0
 var bubble_t := 0.0
 var platform := -1              # index of the mushroom cap you stand on (-1 = none)
 var first_person := false
+var carrying := false           # holding an animal in both hands (arms forward)
 
 # body
 var rig: Node3D
@@ -60,6 +68,10 @@ var head: Node3D
 var arm_l: Node3D
 var arm_r: Node3D
 var fore_l: Node3D
+var hands: Array = []             # the two hand balls (kept round when the arms are stretched)
+## First person: the arms are this much longer, so you see your whole hands and the animal you carry
+const FP_ARM_STRETCH := 1.55
+var seated := false               # sitting on a ridden animal (legs astride, hands forward)
 var fore_r: Node3D
 var leg_l: Node3D
 var leg_r: Node3D
@@ -124,9 +136,74 @@ func look(rel: Vector2) -> void:
 
 
 func set_first_person(on: bool) -> void:
+	if on == first_person and head and head.visible == (not on):
+		return
 	first_person = on
 	if head:
 		head.visible = not on
+	# first person: the body itself (chest, backpack) would fill the view - hidden; the arms
+	# and legs stay, so you see your own hands in front of you and your feet below
+	if torso:
+		for c in torso.get_children():
+			if c is MeshInstance3D:
+				(c as MeshInstance3D).visible = not on
+	# first person: longer arms (the hands come further out in front of the eyes)
+	var st := FP_ARM_STRETCH if on else 1.0
+	for a: Node3D in [arm_l, arm_r]:
+		if a:
+			a.scale = Vector3(1.0, st, 1.0)
+	for hb in hands:
+		(hb as Node3D).scale = Vector3(1.0, 1.0 / st, 1.0)
+
+
+## Sitting on a ridden animal (called every frame while riding - the explorer's own animation
+## is paused then): thighs forward and astride, knees bent down along the animal's sides,
+## hands forward holding on. The explorer's origin is lowered so the hips sit on the back
+## (see SEAT_DROP).
+const SEAT_DROP := 0.44 * MODEL_SCALE   # hips above the feet when standing
+
+func sit_pose(delta: float, width := 0.3) -> void:
+	if rig == null:
+		return
+	seated = true
+	var k := minf(1.0, delta * 8.0)
+	var spread := clampf(width, 0.15, 0.7)
+	leg_l.rotation.x = lerpf(leg_l.rotation.x, -1.35, k)
+	leg_r.rotation.x = lerpf(leg_r.rotation.x, -1.35, k)
+	leg_l.rotation.z = lerpf(leg_l.rotation.z, -spread, k)
+	leg_r.rotation.z = lerpf(leg_r.rotation.z, spread, k)
+	shin_l.rotation.x = lerpf(shin_l.rotation.x, 1.45, k)
+	shin_r.rotation.x = lerpf(shin_r.rotation.x, 1.45, k)
+	torso.rotation.x = lerpf(torso.rotation.x, 0.12, k)
+	torso.position.y = 0.0
+	rig.rotation.x = 0.0
+	if not first_person:
+		arm_l.rotation.x = lerpf(arm_l.rotation.x, -0.75, k)
+		arm_r.rotation.x = lerpf(arm_r.rotation.x, -0.75, k)
+		arm_l.rotation.z = lerpf(arm_l.rotation.z, 0.12, k)
+		arm_r.rotation.z = lerpf(arm_r.rotation.z, -0.12, k)
+		fore_l.rotation.x = lerpf(fore_l.rotation.x, -0.6, k)
+		fore_r.rotation.x = lerpf(fore_r.rotation.x, -0.6, k)
+	else:
+		_arms_pose(delta)
+
+
+## Back on the feet: legs straight again
+func stand_up() -> void:
+	seated = false
+	if rig == null:
+		return
+	for l: Node3D in [leg_l, leg_r, shin_l, shin_r]:
+		l.rotation = Vector3.ZERO
+
+
+## Between the two hands (world position): where a carried animal rests
+func hands_point() -> Vector3:
+	if fore_l == null:
+		return position + up() * HEIGHT * 0.6 + heading * 0.3
+	var a := fore_l.global_transform * Vector3(0, -0.15, 0.03)
+	var b := fore_r.global_transform * Vector3(0, -0.15, 0.03)
+	return (a + b) * 0.5
 
 
 func _key(k: Key) -> float:
@@ -139,6 +216,12 @@ func _deep_water(p: Vector3) -> bool:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("explorer", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	if not visible:
 		return
 	delta = minf(delta, 0.05)
@@ -202,6 +285,15 @@ func _process(delta: float) -> void:
 		_walk(delta, fwd, side, run, false, 0.5, 0.3)
 	else:
 		_walk(delta, fwd, side, run, jump, 1.0, 1.0)
+	# flood water: the current drags you along (wading or swimming) - get out to high ground
+	if world.flood and world.flood.busy():
+		var fd := world.flood.depth_at(position)
+		if fd > 0.05:
+			var fl := world.flood.flow_at(position)
+			var drag := clampf(fd * 1.4, 0.15, 0.9)
+			position = _push_out(position + fl * delta * drag)
+			if not swimming:
+				position = position.normalized() * world.walk_radius(position)
 	var nu := up()
 	heading = (heading - nu * heading.dot(nu)).normalized()
 	basis = Basis(nu.cross(heading).normalized(), nu, heading)
@@ -270,6 +362,13 @@ func _step(dt: float, jump: bool) -> bool:
 	if world.walk_blocked(nxt) and sea_depth(nxt) <= 0.0:
 		nxt = position
 		vel = Vector3.ZERO
+	# deep water stops you too (wading only up to the hips; a flood can still sweep you in)
+	if water_state == "land":
+		var dn := sea_depth(nxt)
+		if dn > WADE_MAX and dn > sea_depth(position) + 0.001:
+			nxt = position
+			vel *= 0.2
+			too_deep_t = 0.6
 	nxt = _push_out(nxt)
 	# walls: steep ground ahead that is higher than your feet can't be walked or jumped into
 	# (before, a jump into a cliff put you on top of it)
@@ -290,6 +389,10 @@ func _step(dt: float, jump: bool) -> bool:
 	nxt += nxt.normalized() * fall * dt
 	# stand on the curved ground (exactly as it is drawn) or on a mushroom cap
 	var g := world.walk_radius(nxt)
+	# rocks and cliffs can be climbed: their tops carry you
+	var rock := world.top_under(nxt, position.length(), STEP_UP)
+	if rock > g:
+		g = rock
 	var pl := _platform_under(nxt)
 	if pl >= 0:
 		var top_p: Vector3 = world.platforms[pl]["pos"]
@@ -391,9 +494,9 @@ func _swim(delta: float, fwd: float, side: float, run: bool, jump: bool, sink: b
 		wish = wish.normalized()
 	wish = wish * sp + u * ((1.0 if jump else 0.0) - (1.0 if sink else 0.0)) * sp * 0.8
 	var v3 := vel + u * fall
-	v3 = v3.move_toward(wish, 5.0 * delta)
+	v3 = v3.move_toward(wish, 12.0 * delta)
 	# water resistance: grows with speed (fast strokes are held back more than slow ones)
-	v3 *= exp(-(1.1 + v3.length() * 0.45) * delta)
+	v3 *= exp(-(0.3 + v3.length() * 0.12) * delta)
 	# the surface moves with the waves: you rise and fall with them while floating
 	var on_sea := absf(wr - world.water_radius()) < 0.01
 	var surface_r := wr - FLOAT + (world.wave_at(position) if on_sea else 0.0)
@@ -440,12 +543,16 @@ func _swim(delta: float, fwd: float, side: float, run: bool, jump: bool, sink: b
 func _push_out(p: Vector3) -> Vector3:
 	var u := p.normalized()
 	var out := p
+	var feet_r := position.length()
 	for o: Array in world.obstacles_near(p):
-		if o.size() > 2 and int(o[2]) == 2:
-			continue                      # (the capsule's rough sphere around a landform)
+		if o.size() > 2 and int(o[2]) >= 2:
+			continue                      # (the capsule's rough sphere around a landform; tops only)
+		# a rock you are on, or low enough to step onto: not a wall
+		if o.size() > 4 and feet_r >= float(o[4]) - STEP_UP:
+			continue
 		out = _push(out, o[0], float(o[1]), u)
 	if capsule:
-		out = _push(out, capsule.position, 0.75, u)
+		out = _push(out, capsule.position, 1.1, u)
 	return out
 
 
@@ -527,7 +634,7 @@ func _build_body() -> void:
 		_part(sh, CMesh.cyl(0.04, 0.035, 0.15, 8), suit, Vector3(0, -0.08, 0))
 		var el := _pivot(sh, Vector3(0, -0.16, 0))
 		_part(el, CMesh.cyl(0.034, 0.03, 0.14, 8), suit, Vector3(0, -0.07, 0))
-		_part(el, CMesh.ball(0.038, 8, 6), dark, Vector3(0, -0.15, 0.01))
+		hands.append(_part(el, CMesh.ball(0.038, 8, 6), dark, Vector3(0, -0.15, 0.01)))
 		var hp := _pivot(hips, Vector3(sx * 0.065, 0.0, 0))
 		_part(hp, CMesh.cyl(0.055, 0.045, 0.21, 8), suit, Vector3(0, -0.1, 0))
 		var kn := _pivot(hp, Vector3(0, -0.21, 0))
@@ -623,6 +730,7 @@ func _animate(delta: float) -> void:
 		arm_r.rotation.z = lerpf(arm_r.rotation.z, 0.9 * k, minf(1.0, delta * 8.0))
 		arm_l.rotation.x = lerpf(arm_l.rotation.x, -0.5, minf(1.0, delta * 8.0))
 		arm_r.rotation.x = lerpf(arm_r.rotation.x, -0.5, minf(1.0, delta * 8.0))
+		_arms_pose(delta)
 		return
 	var running := spd > WALK + 0.3
 	gait += delta * spd * (4.8 if running else 5.6) * (0.7 if water_state == "seabed" else 1.0)
@@ -644,3 +752,23 @@ func _animate(delta: float) -> void:
 	if water_state == "seabed":
 		arm_l.rotation.z = -0.5 + sin(t * 1.5) * 0.15       # arms out for balance in the water
 		arm_r.rotation.z = 0.5 - sin(t * 1.5) * 0.15
+	_arms_pose(delta)
+
+
+## Carrying an animal: both arms forward, a little inwards, holding it in the hands.
+## First person: the arms are held forward so you see your hands at the bottom of the view
+## (they follow where you look a little, and swing gently while walking)
+func _arms_pose(delta: float) -> void:
+	if not carrying and not first_person:
+		return
+	var k := minf(1.0, delta * 10.0)
+	var look_k := clampf(pitch, -0.7, 0.9) * 0.7 if first_person else 0.0
+	var sway := sin(gait) * clampf(vel.length() / WALK, 0.0, 1.0) * (0.04 if carrying else 0.12)
+	var lift := (-1.45 if carrying else -1.25) - look_k
+	var inward := 0.28 if carrying else 0.1
+	arm_l.rotation.x = lerpf(arm_l.rotation.x, lift + sway, k)
+	arm_r.rotation.x = lerpf(arm_r.rotation.x, lift - sway, k)
+	arm_l.rotation.z = lerpf(arm_l.rotation.z, inward, k)
+	arm_r.rotation.z = lerpf(arm_r.rotation.z, -inward, k)
+	fore_l.rotation.x = lerpf(fore_l.rotation.x, -0.55 if carrying else -0.45, k)
+	fore_r.rotation.x = lerpf(fore_r.rotation.x, -0.55 if carrying else -0.45, k)

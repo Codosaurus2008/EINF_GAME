@@ -54,10 +54,10 @@ const TREES := {
 	"palm_hd": {"h": 12.0, "r": 0.28, "depth": 1, "forks": 7, "spread": 1.2, "up": -0.05, "droop": 0.5, "roots": 4, "bark": Color("#7a6a50"),
 		"tip": "frond", "tip_tint": Color("#5aa83a"), "tip_count": 10, "tip_size": 1.6, "trunk": 0.85, "lean": 0.35, "shrink": 0.35, "sway": 0.2},
 	# Verdis: dense jungle undergrowth
-	"jungle_shrub": {"h": 2.6, "r": 0.08, "depth": 3, "forks": 3, "spread": 0.9, "up": 0.15, "droop": 0.1, "roots": 3, "bark": Color("#4a3a22"),
-		"tip": "leaf", "tip_tint": Color("#2f7a2a"), "tip_count": 7, "tip_size": 0.7, "trunk": 0.3, "sway": 0.15},
+	"jungle_shrub": {"h": 2.6, "r": 0.08, "depth": 2, "forks": 4, "spread": 0.9, "up": 0.15, "droop": 0.1, "roots": 3, "bark": Color("#4a3a22"),
+		"tip": "leaf", "tip_tint": Color("#2f7a2a"), "tip_count": 9, "tip_size": 0.85, "trunk": 0.3, "sway": 0.15},
 	# Verdis savanna: thorn bushes, bare dead trees, candelabra succulents; tropics: palms
-	"thorn_bush": {"h": 2.2, "r": 0.06, "depth": 3, "forks": 3, "spread": 1.0, "up": 0.05, "droop": 0.05, "roots": 3, "bark": Color("#5a4a3a"),
+	"thorn_bush": {"h": 2.2, "r": 0.06, "depth": 2, "forks": 4, "spread": 1.0, "up": 0.05, "droop": 0.05, "roots": 3, "bark": Color("#5a4a3a"),
 		"tip": "frond", "tip_tint": Color("#8aa83a"), "tip_count": 3, "tip_size": 0.6, "trunk": 0.2, "sway": 0.08},
 	"dead_tree": {"h": 9.0, "r": 0.3, "depth": 3, "forks": 3, "spread": 0.8, "up": 0.15, "bend": 0.3, "roots": 4, "bark": Color("#8a8078"),
 		"tip": "crystal", "tip_tint": Color("#8a8078"), "tip_count": 0, "tip_size": 0.1, "trunk": 0.45},

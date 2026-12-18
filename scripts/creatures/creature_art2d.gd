@@ -534,7 +534,15 @@ func _back_wings(sh: Vector2, far: bool) -> void:
 	for rp: Vector2 in ribs:
 		pts.append(U(rp))
 	pts.append(U(root + Vector2(-span * 0.35, -span * 0.05)))
-	ci.draw_colored_polygon(pts, Color(mem, 0.85))
+	# (at some wing beats the outline crosses itself and can't be filled as one shape: then it is
+	# filled as a fan of triangles from the root - this logged "triangulation failed" before)
+	if not Geometry2D.triangulate_polygon(pts).is_empty():
+		ci.draw_colored_polygon(pts, Color(mem, 0.85))
+	else:
+		for i3 in range(1, pts.size() - 1):
+			var tri := PackedVector2Array([pts[0], pts[i3], pts[i3 + 1]])
+			if absf((tri[1] - tri[0]).cross(tri[2] - tri[0])) > 0.5:
+				ci.draw_colored_polygon(tri, Color(mem, 0.85))
 	for rp2: Vector2 in ribs:
 		ci.draw_line(U(root), U(rp2), _col("voltara", "armor"), lw * 1.2, true)
 	var ring := pts.duplicate()

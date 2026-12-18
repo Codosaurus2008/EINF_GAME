@@ -13,6 +13,7 @@ extends Node3D
 ## frame, nothing stalls); until then the planet's colour is used.
 
 const CAP := 4200.0
+static var _next_bake_ms := 0
 const TEX_W := 128
 const TEX_H := 64
 static var TEX := {}             # planet n -> ImageTexture (baked pictures, kept for the session)
@@ -114,6 +115,12 @@ func update_now() -> void:
 
 
 func _process(_delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(_delta)
+	Prof.add("space_sky", _pt)
+
+
+func _update_frame(_delta: float) -> void:
 	if world == null:
 		return
 	update_now()
@@ -134,9 +141,17 @@ func _bake_step() -> void:
 		var wl := float(b["water_level"])
 		if wl > -900.0:
 			wl *= SphereTerrain.FEATURE_SCALE
+		# (one planet at a time, with a pause between them: setting up a planet's terrain is a
+		# big job and made a stutter)
+		if Time.get_ticks_msec() < _next_bake_ms:
+			_bake_queue.push_front(n)
+			return
+		_next_bake_ms = Time.get_ticks_msec() + 15000
+		var tt := Time.get_ticks_usec()
 		SphereTerrain.skip_rivers = true
 		var t := SphereTerrain.new(pid, b["terrain"], rad, wl, SolarSystem.LANDING.normalized())
 		SphereTerrain.skip_rivers = false
+		Prof.note("sky planet %s set up in %.0f ms" % [pid, (Time.get_ticks_usec() - tt) / 1000.0])
 		_baking = {"n": n, "terrain": t, "img": Image.create(TEX_W, TEX_H, false, Image.FORMAT_RGBA8), "row": 0, "water": str(b["water"]), "wl": wl}
 		return
 	var t2: SphereTerrain = _baking["terrain"]
@@ -144,12 +159,16 @@ func _bake_step() -> void:
 	var kind: String = _baking["water"]
 	var wl2 := float(_baking["wl"])
 	var amp := float(t2.conf.get("amp", 8.0))
-	for r in 2:
+	# (a small slice of rows per frame, by time: two rows took 4 ms in every frame)
+	var t0 := Time.get_ticks_usec()
+	while Time.get_ticks_usec() - t0 < 700:
 		var y := int(_baking["row"])
 		if y >= TEX_H:
 			break
 		var lat := (0.5 - (y + 0.5) / TEX_H) * PI
-		for x in TEX_W:
+		# (pixel by pixel, so the slice really stays small)
+		var x := int(_baking.get("col", 0))
+		if true:
 			var lon := ((x + 0.5) / TEX_W - 0.5) * TAU
 			var d := Vector3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon))
 			var h := t2.height(d)
@@ -167,7 +186,11 @@ func _bake_step() -> void:
 			else:
 				c = c * (0.85 + 0.3 * clampf(h / maxf(amp * 2.0, 1.0), -0.5, 1.0))
 			img.set_pixel(x, y, Color(c.r, c.g, c.b, glow))
-		_baking["row"] = y + 1
+		x += 1
+		if x >= TEX_W:
+			x = 0
+			_baking["row"] = y + 1
+		_baking["col"] = x
 	if int(_baking["row"]) >= TEX_H:
 		var n2 := int(_baking["n"])
 		TEX[n2] = ImageTexture.create_from_image(img)
@@ -190,7 +213,7 @@ uniform vec4 cloud : source_color = vec4(1.0, 1.0, 1.0, 0.0);
 uniform float seed = 0.0;
 varying vec3 ln;
 varying vec3 wn;
-float hash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float hash(vec3 p) { uvec3 q = uvec3(ivec3(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2798796415u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
 float vnoise(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);

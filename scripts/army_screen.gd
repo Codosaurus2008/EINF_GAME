@@ -72,9 +72,10 @@ func _tex(path: String) -> Texture2D:
 
 
 func _refresh_header() -> void:
-	sub.text = "Your ship  ·  %d creatures on board  ·  click a creature to see it" % Game.units.size()
+	sub.text = "%d creatures  ·  %s shards  ·  hybreeding energy %d" % [Game.units.size(), Game.shards_text(), Game.breed_charges]
 
 
+## Animal samples from the planets: 3 of one planet + shards become a one-element creature
 ## World point (x right, y up, z into the hall) -> screen position and distance
 func _project(x: float, y: float, z: float) -> Vector3:
 	var ry := y - CAM_Y
@@ -328,13 +329,51 @@ func _show_unit(u: Dictionary) -> void:
 		grid2.add_child(UI.label(pair[1], 15, UI.TEXT))
 	if u.get("hybrid", false):
 		right.add_child(UI.label("Hybrid: +%d%% health and attack" % int(round(Game.ELEMENT_BONUS * 100 * (Game.elements(u) - 1))), 13, UI.PINK))
+	var el_names: Array = []
+	for e: String in u["species"]:
+		el_names.append(str(Game.planet(Game.planet_index(e))["name"]))
+	right.add_child(UI.wrap_label("Elements: %s   ·   made from: %s" % [" + ".join(el_names), AnimalTraits.names(AnimalTraits.dna_of(u))], 13, UI.SOFT, 480))
+	if u.get("legend", false):
+		right.add_child(UI.label("Legend creature: +20% health and attack", 13, UI.GOLD))
+	for tr in u.get("traits", []):
+		right.add_child(UI.label("Trait  %s" % CatchTraits.label(str(tr)), 13, CatchTraits.color(str(tr))))
 	right.add_child(HSeparator.new())
 	right.add_child(UI.label("Strengths  (tier %s: x%.1f)" % [Game.tier_name(Game.level(u)), Game.TIER_MULT[Game.tier(Game.level(u)) - 1]], 17, UI.GOLD))
+	# (Dec 16) the strengths scroll inside the panel: a 4-element creature has so many lines that
+	# the panel grew out of the bottom of the screen; the feed and sell buttons stay in view
+	var sc := ScrollContainer.new()
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.custom_minimum_size = Vector2(0, 90)
+	right.add_child(sc)
+	var sl := VBoxContainer.new()
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.add_theme_constant_override("separation", 4)
+	sc.add_child(sl)
 	for s in u["strengths"]:
-		right.add_child(UI.strength_line(s, 44.0, 380.0))
-	var spacer := Control.new()
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right.add_child(spacer)
+		sl.add_child(UI.strength_line(s, 44.0, 380.0))
+	# level up by feeding with shards: 4 feedings = 1 level (breeding needs both parents at level 4)
+	var lvl_b := UI.feed_button(u, "", Vector2(380, 42), 15)
+	var set_feed := func():
+		var fwhy := Game.can_feed(u)
+		lvl_b.queue_redraw()
+		lvl_b.text = "Feed  ·  %d shards" % Game.feed_price(u)
+		lvl_b.disabled = fwhy != ""
+		lvl_b.tooltip_text = fwhy if fwhy != "" else "%d feedings make level %d" % [Game.FEEDS_PER_LEVEL, Game.level(u) + 1]
+	set_feed.call()
+	lvl_b.pressed.connect(func():
+		var before := Game.level(u)
+		if not Game.feed(u):
+			return
+		if Game.level(u) != before:
+			dim.queue_free()
+			_refresh_header()
+			_layout()
+			_show_unit(u)
+		else:
+			set_feed.call())
+	right.add_child(lvl_b)
+	right.add_child(UI.label("Breeding from Lv %d" % Game.BREED_MIN_LEVEL if Game.level(u) < Game.BREED_MIN_LEVEL else "Ready for breeding", 13, UI.SOFT if Game.level(u) < Game.BREED_MIN_LEVEL else UI.GREEN))
 	var why := Game.can_sell(u)
 	if why != "":
 		var wl := UI.label(why, 13, UI.SOFT)

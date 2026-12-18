@@ -22,74 +22,71 @@ static func dot_texture() -> Texture2D:
 	return _dot
 
 
-static var _spray: Texture2D
+static var _spray_mat: StandardMaterial3D
+static var _drop_mat: StandardMaterial3D
 
 
-## Irregular puff of spray / foam (not a perfect round dot): clumps of droplets with a soft,
-## ragged edge, so splashes and spray look like real water and not like stamped circles
-static func spray_texture() -> Texture2D:
-	if _spray == null:
-		var n := FastNoiseLite.new()
-		n.seed = 77
-		n.frequency = 0.09
-		n.fractal_octaves = 4
-		var n2 := FastNoiseLite.new()
-		n2.seed = 13
-		n2.frequency = 0.35
-		var sz := 64
-		var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
-		for y in sz:
-			for x in sz:
-				var d := Vector2(x + 0.5 - sz * 0.5, y + 0.5 - sz * 0.5).length() / (sz * 0.5)
-				# a solid white blob with a crisp, ragged, lumpy outline (like a lump of spray)
-				var ragged := d + n.get_noise_2d(x, y) * 0.32 + n2.get_noise_2d(x, y) * 0.08
-				var a := 1.0 - smoothstep(0.66, 0.74, ragged)
-				# a slightly blue-grey shaded underside so the white shapes have some form
-				var shade := lerpf(1.0, 0.86, clampf((y - sz * 0.35) / (sz * 0.65), 0.0, 1.0) * clampf(d * 1.4, 0.0, 1.0))
-				img.set_pixel(x, y, Color(shade, shade * 1.01, minf(shade * 1.04, 1.0), a))
-		_spray = ImageTexture.create_from_image(img)
-	return _spray
+## Ragged puffs of spray (water thrown into the air): an irregular, broken-up white blob
+## instead of a round dot; every particle is turned at random, so no two look the same
+static func spray_material() -> StandardMaterial3D:
+	if _spray_mat == null:
+		var n := 64
+		var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+		var fn := FastNoiseLite.new()
+		fn.seed = 7
+		fn.frequency = 0.09
+		fn.fractal_octaves = 3
+		for y in n:
+			for x in n:
+				var d := Vector2(x - n * 0.5 + 0.5, y - n * 0.5 + 0.5) / (n * 0.5)
+				var ang := atan2(d.y, d.x)
+				# a lumpy outline, and holes and wisps inside
+				var edge := 0.78 + 0.18 * sin(ang * 3.0 + 1.3) * cos(ang * 5.0) + 0.12 * fn.get_noise_2d(ang * 9.0, 0.0)
+				var r := d.length() / edge
+				var body := clampf((1.0 - r) * 2.4, 0.0, 1.0)
+				var holes := clampf(0.62 + fn.get_noise_2d(x * 1.0, y * 1.0) * 1.1, 0.0, 1.0)
+				img.set_pixel(x, y, Color(1, 1, 1, body * holes))
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		m.vertex_color_use_as_albedo = true
+		m.albedo_texture = ImageTexture.create_from_image(img)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.disable_receive_shadows = true
+		m.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA
+		m.distance_fade_min_distance = 0.2
+		m.distance_fade_max_distance = 0.8
+		_spray_mat = m
+	return _spray_mat
 
 
-static var _drop: Texture2D
-
-
-## A single flying water drop, stretched by its speed: a bright head and a thin fading tail
-static func drop_texture() -> Texture2D:
-	if _drop == null:
+## Single drops of water flying through the air: a short streak, thick at the front, thin
+## behind (the quad is turned along the flight by the particle system)
+static func drop_material() -> StandardMaterial3D:
+	if _drop_mat == null:
 		var w := 16
 		var h := 64
 		var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 		for y in h:
 			for x in w:
-				var fx := (x + 0.5) / w * 2.0 - 1.0
-				var fy := (y + 0.5) / h                 # 0 = head (front) .. 1 = tail
-				var width := lerpf(0.9, 0.15, fy)
-				var a := (1.0 - smoothstep(width * 0.55, width, absf(fx))) * (1.0 - smoothstep(0.55, 1.0, fy))
-				img.set_pixel(x, y, Color(1, 1, 1, clampf(a, 0.0, 1.0)))
-		_drop = ImageTexture.create_from_image(img)
-	return _drop
-
-
-## Material for flying drops: turns to face you around its own long axis, which points along
-## the drop's flight (so the drops are streaks along their path)
-static func drop_material() -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
-	m.billboard_keep_scale = true
-	m.vertex_color_use_as_albedo = true
-	m.albedo_texture = drop_texture()
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.disable_receive_shadows = true
-	return m
-
-
-## Material for water spray, splashes and mist
-static func spray_material() -> StandardMaterial3D:
-	var m := material(Color.WHITE, false)
-	m.albedo_texture = spray_texture()
-	return m
+				var fx := absf((x + 0.5) / w - 0.5) * 2.0
+				var fy := (y + 0.5) / h                  # 0 = front (top) .. 1 = tail
+				var width := lerpf(1.0, 0.25, fy)
+				var a := clampf((1.0 - fx / width) * 2.0, 0.0, 1.0) * clampf((1.0 - fy) * 1.6, 0.0, 1.0) * clampf(fy * 8.0, 0.0, 1.0)
+				img.set_pixel(x, y, Color(1, 1, 1, a))
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_DISABLED
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.vertex_color_use_as_albedo = true
+		m.albedo_texture = ImageTexture.create_from_image(img)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.disable_receive_shadows = true
+		m.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA
+		m.distance_fade_min_distance = 0.15
+		m.distance_fade_max_distance = 0.6
+		_drop_mat = m
+	return _drop_mat
 
 
 static func soft_quad(size: float) -> QuadMesh:
@@ -290,6 +287,11 @@ static func weather(kind: String) -> CPUParticles3D:
 	if p.mesh == null:
 		p.mesh = soft_quad(size)
 	var mat := material(Color.WHITE, additive)
+	# (drops and flakes passing right in front of the camera would fill the screen as huge
+	# shards: they fade out closer than about a metre)
+	mat.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA
+	mat.distance_fade_min_distance = 0.35
+	mat.distance_fade_max_distance = 1.4
 	if kind == "rain":
 		mat.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
 		mat.albedo_texture = null

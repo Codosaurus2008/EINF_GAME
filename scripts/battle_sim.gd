@@ -12,10 +12,13 @@ var time := 0.0
 var winner := -1             # -1 = still fighting, 0 = player, 1 = enemy
 var cols := 8
 var rows := 8
+var field: Dictionary = {}   # the battlefield: weather and time of day (see BattleField)
+var burn_t := 0.0
 
 
-## units: Array of [unit Dictionary, Vector2i cell]
-func setup(player_units: Array, enemy_units: Array) -> void:
+## units: Array of [unit Dictionary, Vector2i cell]; conditions: the battlefield (BattleField.roll)
+func setup(player_units: Array, enemy_units: Array, conditions := {}) -> void:
+	field = conditions
 	cols = Game.BOARD_COLS
 	rows = Game.BOARD_ROWS
 	for pu in player_units:
@@ -34,6 +37,10 @@ func setup(player_units: Array, enemy_units: Array) -> void:
 		for f in fighters:
 			if f["team"] == team and f["fx"].has("synergy"):
 				f["atk"] *= 1.0 + f["fx"]["synergy"] * planets.size()
+	# team bonuses of your elements, and the weather / time of day of the battlefield
+	BattleField.apply(fighters, field)
+	for f in fighters:
+		f["shield"] = f["max_hp"] * f["fx"].get("shield", 0.0)
 	# Blink: jump next to the farthest enemy at the start
 	for f in fighters:
 		if f["fx"].has("blink"):
@@ -55,6 +62,10 @@ func _make_fighter(u: Dictionary, cell: Vector2i, team: int) -> Dictionary:
 	for s in u["strengths"]:
 		var d: Dictionary = Game.STRENGTHS[s]
 		fx[d["fx"]] = fx.get(d["fx"], 0.0) + Game.strength_value(s, lvl)
+	# traits from where its animals were caught (storm-born: faster attacks ...)
+	CatchTraits.apply_fx(u, fx)
+	if u.get("boss", false):
+		fx["boss"] = 1.0
 	return {
 		"u": u, "team": team, "alive": true,
 		"cell": cell, "pos": Hex.center(cell),
@@ -65,7 +76,7 @@ func _make_fighter(u: Dictionary, cell: Vector2i, team: int) -> Dictionary:
 		"fx": fx, "shield": st["hp"] * fx.get("shield", 0.0),
 		"slow_t": 0.0, "slow": 0.0, "root_t": 0.0, "dots": [], "first_done": false,
 		"heal_t": 3.0, "facing": 1.0 if team == 0 else -1.0, "flash": 0.0, "lunge": 0.0,
-		"target": -1,
+		"target": -1, "phase": 1, "flare_t": 5.0,
 	}
 
 
@@ -127,6 +138,7 @@ func step(dt: float) -> void:
 	if winner != -1:
 		return
 	time += dt
+	_burning_ground(dt)
 	for f in fighters:
 		if not f["alive"]:
 			continue
@@ -198,6 +210,10 @@ func _tick_status(f: Dictionary, dt: float) -> void:
 	f["dots"] = f["dots"].filter(func(d): return d["t"] > 0.0)
 	if not f["alive"]:
 		return
+	if f["fx"].has("boss"):
+		_boss(f, dt)
+		if not f["alive"]:
+			return
 	if f["fx"].has("regen"):
 		f["hp"] = min(f["max_hp"], f["hp"] + f["max_hp"] * f["fx"]["regen"] * dt)
 	if f["fx"].has("heal_ally"):
@@ -215,7 +231,7 @@ func _tick_status(f: Dictionary, dt: float) -> void:
 			if weakest != null:
 				var amount: float = f["atk"] * f["fx"]["heal_ally"]
 				weakest["hp"] = min(weakest["max_hp"], weakest["hp"] + amount)
-				events.append({"type": "heal", "pos": weakest["pos"], "amount": amount})
+				events.append({"type": "heal", "pos": weakest["pos"], "amount": amount, "idx": weakest["idx"], "src": f["idx"]})
 
 
 func _attack(f: Dictionary, tgt: Dictionary) -> void:
@@ -232,7 +248,7 @@ func _attack(f: Dictionary, tgt: Dictionary) -> void:
 	if pierce:
 		dmg *= 1.0 + f["fx"]["pierce"]
 	f["lunge"] = 0.15
-	events.append({"type": "shot", "from": f["pos"], "to": tgt["pos"], "ranged": f["range"] > 1, "species": f["u"]["species"]})
+	events.append({"type": "shot", "from": f["pos"], "to": tgt["pos"], "ranged": f["range"] > 1, "species": f["u"]["species"], "src": f["idx"], "tgt": tgt["idx"]})
 	if not _hurt(f, tgt, dmg, false, pierce, crit):
 		return
 	if f["fx"].has("slow"):
@@ -248,7 +264,7 @@ func _attack(f: Dictionary, tgt: Dictionary) -> void:
 		for o in fighters:
 			if o["idx"] != tgt["idx"] and o["alive"] and o["team"] == tgt["team"] and _hd(o, tgt) <= 1:
 				_hurt(f, o, dmg * f["fx"]["splash"], true, pierce, false)
-		events.append({"type": "burst", "pos": tgt["pos"], "radius": 1.8, "color": Color("#7ff5ff")})
+		events.append({"type": "burst", "pos": tgt["pos"], "radius": 1.8, "color": Color("#7ff5ff"), "idx": tgt["idx"]})
 	if f["fx"].has("chain"):
 		var jumps := 0
 		var from: Dictionary = tgt
@@ -256,7 +272,7 @@ func _attack(f: Dictionary, tgt: Dictionary) -> void:
 			if jumps >= 2:
 				break
 			if o["idx"] != tgt["idx"] and o["alive"] and o["team"] == tgt["team"] and _hd(o, from) <= 3:
-				events.append({"type": "zap", "from": from["pos"], "to": o["pos"]})
+				events.append({"type": "zap", "from": from["pos"], "to": o["pos"], "a": from["idx"], "b": o["idx"]})
 				_hurt(f, o, dmg * f["fx"]["chain"], true, pierce, false)
 				from = o
 				jumps += 1
@@ -267,7 +283,7 @@ func _hurt(src, tgt: Dictionary, amount: float, indirect: bool, pierce: bool, cr
 	if not tgt["alive"]:
 		return false
 	if not indirect and tgt["fx"].has("dodge") and randf() < tgt["fx"]["dodge"]:
-		events.append({"type": "text", "pos": tgt["pos"], "text": "dodge", "color": Color("#7ff5ff")})
+		events.append({"type": "text", "pos": tgt["pos"], "text": "dodge", "color": Color("#7ff5ff"), "idx": tgt["idx"]})
 		return false
 	if not pierce:
 		amount *= 1.0 - min(0.75, tgt["fx"].get("armor", 0.0))
@@ -278,7 +294,7 @@ func _hurt(src, tgt: Dictionary, amount: float, indirect: bool, pierce: bool, cr
 	tgt["hp"] -= amount
 	tgt["flash"] = 0.12
 	if not indirect or amount > tgt["max_hp"] * 0.02:
-		events.append({"type": "dmg", "pos": tgt["pos"], "amount": amount, "crit": crit})
+		events.append({"type": "dmg", "pos": tgt["pos"], "amount": amount, "crit": crit, "idx": tgt["idx"], "indirect": indirect})
 	if not indirect and src != null and src["alive"] and src["range"] <= 1 and tgt["fx"].has("thorns"):
 		_hurt(tgt, src, amount * tgt["fx"]["thorns"], true, true, false)
 	if tgt["hp"] <= 0.0:
@@ -290,17 +306,17 @@ func _die(f: Dictionary, killer) -> void:
 	f["alive"] = false
 	f["hp"] = 0.0
 	f["moving"] = false
-	events.append({"type": "death", "pos": f["pos"], "team": f["team"]})
+	events.append({"type": "death", "pos": f["pos"], "team": f["team"], "idx": f["idx"]})
 	if f["fx"].has("death_burst"):
 		var dmg: float = f["max_hp"] * f["fx"]["death_burst"]
-		events.append({"type": "burst", "pos": f["pos"], "radius": 2.0, "color": Color("#7dffcf")})
+		events.append({"type": "burst", "pos": f["pos"], "radius": 2.0, "color": Color("#7dffcf"), "idx": f["idx"]})
 		for o in fighters:
 			if o["alive"] and o["team"] != f["team"] and _hd(o, f) <= 1:
 				_hurt(f, o, dmg, true, false, false)
 	if killer != null and killer["alive"] and killer["fx"].has("on_kill"):
 		var heal: float = killer["max_hp"] * killer["fx"]["on_kill"]
 		killer["hp"] = min(killer["max_hp"], killer["hp"] + heal)
-		events.append({"type": "heal", "pos": killer["pos"], "amount": heal})
+		events.append({"type": "heal", "pos": killer["pos"], "amount": heal, "idx": killer["idx"]})
 
 
 func _check_end() -> void:
@@ -322,3 +338,51 @@ func _health_share(team: int) -> float:
 			hp += max(0.0, f["hp"])
 			mx += f["max_hp"]
 	return hp / max(1.0, mx)
+
+
+# ------------------------------------------------------------------ the Sun
+## The burning ground of the Sun hurts everyone without Sun or Solara (and not the Umbra)
+func _burning_ground(dt: float) -> void:
+	if field.is_empty():
+		return
+	burn_t += dt
+	var tick := burn_t >= 1.0
+	if tick:
+		burn_t -= 1.0
+	for f in fighters:
+		if not f["alive"]:
+			continue
+		var r := BattleField.burn_rate(field, f)
+		if r <= 0.0:
+			continue
+		f["hp"] -= f["max_hp"] * r * dt
+		if tick:
+			events.append({"type": "text", "pos": f["pos"], "text": "burn", "color": Color("#ff9a2e"), "idx": f["idx"]})
+		if f["hp"] <= 0.0:
+			_die(f, null)
+
+
+## The Umbra Overlord fights in three phases: at 2/3 of its health it calls a shield of darkness
+## and starts throwing solar flares at everyone near it; at 1/3 it rages (faster, harder hits)
+func _boss(f: Dictionary, dt: float) -> void:
+	var share: float = f["hp"] / f["max_hp"]
+	if int(f["phase"]) == 1 and share < 0.66:
+		f["phase"] = 2
+		f["shield"] += f["max_hp"] * 0.25
+		events.append({"type": "phase", "text": "The Overlord calls the darkness: a shield, and solar flares!", "idx": f["idx"], "pos": f["pos"]})
+		events.append({"type": "burst", "pos": f["pos"], "radius": 2.5, "color": Color("#8a5cff"), "idx": f["idx"]})
+	elif int(f["phase"]) == 2 and share < 0.33:
+		f["phase"] = 3
+		f["fx"]["haste"] = float(f["fx"].get("haste", 0.0)) + 0.6
+		f["atk"] *= 1.3
+		f["hp"] = minf(f["max_hp"], f["hp"] + f["max_hp"] * 0.1)
+		events.append({"type": "phase", "text": "The Overlord rages: faster and stronger!", "idx": f["idx"], "pos": f["pos"]})
+		events.append({"type": "burst", "pos": f["pos"], "radius": 3.0, "color": Color("#ff5a2e"), "idx": f["idx"]})
+	if int(f["phase"]) >= 2:
+		f["flare_t"] -= dt
+		if f["flare_t"] <= 0.0:
+			f["flare_t"] = 5.0 if int(f["phase"]) == 2 else 3.5
+			events.append({"type": "burst", "pos": f["pos"], "radius": 3.0, "color": Color("#ffb03a"), "idx": f["idx"]})
+			for o in fighters:
+				if o["alive"] and o["team"] != f["team"] and _hd(o, f) <= 3:
+					_hurt(f, o, f["atk"] * 0.6, true, false, false)

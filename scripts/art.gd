@@ -198,7 +198,7 @@ static func unit_radius(u: Dictionary, base := 18.0) -> float:
 ## How creatures are drawn: "3d" (3D models as pictures), "2d" (drawn shapes), "classic"
 ## (the first round look). Switch with F5 or the "Look" buttons.
 static var style := "3d"
-const STYLES := ["3d", "2d", "classic"]
+const STYLES := ["3d", "2d"]          # (the old round "classic" creatures are gone)
 const STYLE_NAMES := {"3d": "3D models", "2d": "2D drawings", "classic": "Classic"}
 
 
@@ -209,7 +209,6 @@ static func next_style() -> String:
 
 ## Draws one character. team: 0 = player, 1 = enemy. pose: idle / walk / attack / hurt
 static func draw_unit(ci: CanvasItem, u: Dictionary, c: Vector2, r: float, team: int, t: float, facing := 1.0, pose := "") -> void:
-	var species: Array = u["species"]
 	# shadow + team ring
 	ci.draw_set_transform(c + Vector2(0, r * 0.95), 0.0, Vector2(1.0, 0.3))
 	ci.draw_circle(Vector2.ZERO, r * 0.9, Color(0, 0, 0, 0.35))
@@ -218,55 +217,10 @@ static func draw_unit(ci: CanvasItem, u: Dictionary, c: Vector2, r: float, team:
 	if style == "3d" and CreatureSprites.draw(ci, u, c, r, facing, pose):
 		_crown_and_badge(ci, u, c, r)
 		return
-	if style == "2d":
-		CreatureArt2D.draw(ci, u, c, r, t, facing, pose)
-		_crown_and_badge(ci, u, c, r)
-		return
-	var bob := sin(t * 3.0 + float(u["id"])) * r * 0.05
-	c += Vector2(0, bob)
-
-	var tex: Texture2D = _sprite(species[0]) if species.size() == 1 else null
-	if tex:
-		var s := r * 2.4
-		ci.draw_texture_rect(tex, Rect2(c - Vector2(s / 2.0, s * 0.6), Vector2(s * facing, s)), false)
-		draw_level_badge(ci, c, r, int(u.get("lvl", 1)))
-		return
-
-	var cols: Array = Game.unit_colors(u)
-	var umbra: bool = u.get("umbra", false)
-	if umbra:   # the Umbra: dark, shadowy versions of the planet's people
-		for i in cols.size():
-			cols[i] = Color(cols[i]).lerp(Color("#24123a"), 0.6)
-	# body: hybrids are split into coloured slices
-	if cols.size() == 1:
-		shaded_ball(ci, c, r, cols[0])
-	else:
-		ci.draw_circle(c, r, Color(cols[0]).darkened(0.5))
-		for i in cols.size():
-			var a0 := -PI / 2 + TAU * i / cols.size()
-			var a1 := -PI / 2 + TAU * (i + 1) / cols.size()
-			var pts := PackedVector2Array([c])
-			for k in 13:
-				var ang := lerpf(a0, a1, k / 12.0)
-				pts.append(c + Vector2(cos(ang), sin(ang)) * r * 0.93)
-			ci.draw_colored_polygon(pts, cols[i])
-		ci.draw_circle(c + Vector2(-r * 0.3, -r * 0.35), r * 0.3, Color(1, 1, 1, 0.25))
-	# eyes look towards the enemy
-	var ex := r * 0.28 * facing
-	for s in [-1.0, 1.0]:
-		var e := c + Vector2(ex + s * r * 0.24, -r * 0.12)
-		ci.draw_circle(e, r * 0.17, Color.WHITE)
-		ci.draw_circle(e + Vector2(r * 0.06 * facing, 0), r * 0.09, Color("#ff2e4d") if umbra else Color("#14102a"))
-	# tool of the most advanced species
-	var best := 0
-	for s in species:
-		best = max(best, Game.planet_index(s))
-	_draw_tool(ci, Game.PLANETS[best]["id"], c + Vector2(r * 0.95 * facing, r * 0.1), r, facing, Game.PLANETS[best]["accent"])
-	if u.get("hero", false):
-		var crown := PackedVector2Array([c + Vector2(-r * 0.45, -r * 0.85), c + Vector2(-r * 0.3, -r * 1.25), c + Vector2(-r * 0.1, -r * 0.95),
-			c + Vector2(0, -r * 1.35), c + Vector2(r * 0.1, -r * 0.95), c + Vector2(r * 0.3, -r * 1.25), c + Vector2(r * 0.45, -r * 0.85)])
-		ci.draw_colored_polygon(crown, UI.GOLD)
-	draw_level_badge(ci, c, r, int(u.get("lvl", 1)))
+	# 2D drawing - also for the moment until a creature's 3D picture is ready (never the old
+	# round "sphere" creatures)
+	CreatureArt2D.draw(ci, u, c, r, t, facing, pose)
+	_crown_and_badge(ci, u, c, r)
 
 
 static func _crown_and_badge(ci: CanvasItem, u: Dictionary, c: Vector2, r: float) -> void:
@@ -506,6 +460,22 @@ static func draw_icon(ci: CanvasItem, kind: String, c: Vector2, r: float, col: C
 			ci.draw_colored_polygon(low, Color("#38c8ff"))
 			ci.draw_line(c + Vector2(-r * 0.5, -r * 0.25), c + Vector2(0, r * 0.95), Color(1, 1, 1, 0.5), 1.5, true)
 			ci.draw_line(c + Vector2(r * 0.5, -r * 0.25), c + Vector2(0, r * 0.95), Color(1, 1, 1, 0.3), 1.5, true)
+		"shard":   # three violet crystal shards: a tall one in the middle, two leaning beside it
+			for sh: Array in [[-0.42, 0.62, -0.38], [0.42, 0.66, 0.34], [0.0, 1.0, 0.0]]:
+				var ox := float(sh[0]) * r
+				var hgt := float(sh[1]) * r * 1.9
+				var lean := float(sh[2])
+				var base := c + Vector2(ox, r * 0.85)
+				var up := Vector2(sin(lean), -cos(lean))
+				var side := Vector2(-up.y, up.x) * r * (0.26 if absf(lean) > 0.0 else 0.32)
+				var tip := base + up * hgt
+				var shoulder := base + up * hgt * 0.72
+				var body := PackedVector2Array([base - side * 0.8, shoulder - side, tip, shoulder + side, base + side * 0.8])
+				ci.draw_colored_polygon(body, Color("#7a3fd8") if lean != 0.0 else Color("#9a5cf0"))
+				# the lit face and the edge highlight
+				ci.draw_colored_polygon(PackedVector2Array([base - side * 0.8, shoulder - side, tip, base]), Color("#c79bff"))
+				ci.draw_line(base, tip, Color(1, 1, 1, 0.55), maxf(1.0, r * 0.06), true)
+			ci.draw_circle(c + Vector2(-r * 0.08, -r * 0.55), r * 0.08, Color(1, 1, 1, 0.8))
 		"lock", "unlock":
 			var w := r * 0.18
 			var top := c.y - r * 0.05            # top of the lock body

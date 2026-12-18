@@ -76,7 +76,7 @@ static func water_drops(p: CPUParticles3D, length := 0.09) -> void:
 	p.lifetime_randomness = 0.5
 	p.randomness = 0.7
 	p.damping_min = 0.0
-	p.damping_max = 0.4
+	p.damping_max = 0.12
 	p.scale_amount_min = 0.4
 	p.scale_amount_max = 1.6
 	var g := Gradient.new()
@@ -113,12 +113,34 @@ static func splash(parent: Node, pos: Vector3, up: Vector3, intensity: float) ->
 	# white foamy water boiling on the surface where it hit
 	natural_water(_burst(parent, pos + up * 0.03, up, int(6 + 14 * sqrt(k)), 0.9 + k * 0.4, Vector2(0.1, 0.5) * (0.5 + k), 88.0,
 		0.12 + k * 0.12, Color(1, 1, 1, 0.55), Color(0.9, 0.96, 1.0, 0.0), 0.5, false), false)
+	_drop_rain(parent, pos, up, k)
 	if k > 0.6:
 		# a column of water and fine mist
 		natural_water(_burst(parent, pos, up, int(24 * k), 0.8 + k * 0.25, Vector2(2.0, 4.2) * sqrt(k), 12.0,
 			drop * 1.8, Color(0.97, 0.99, 1.0, 0.9), Color(0.85, 0.92, 1.0, 0.0), 9.0, false))
 		natural_water(_burst(parent, pos + up * 0.2 * k, up, int(12 * k), 1.8 + k * 0.4, Vector2(0.3, 0.9) * k, 70.0,
 			0.28 * k, Color(1, 1, 1, 0.26), Color(1, 1, 1, 0.0), -0.2, false), false)
+
+
+## The drops of a splash fall back into the sea: every one makes a small dent and a little
+## foam where it lands (a ring of tiny rings around the splash, after the time it needs to
+## fly up and come down again)
+static func _drop_rain(parent: Node, pos: Vector3, up: Vector3, k: float) -> void:
+	if not (parent is SphereWorld):
+		return
+	var w: SphereWorld = parent
+	if w.water == null or absf(pos.length() - w.water_radius()) > 0.6:
+		return
+	var b := SphereTerrain.surface_basis(up, 0.0)
+	var n := int(3.0 + 9.0 * sqrt(k))
+	for i in n:
+		var ang := randf() * TAU
+		var rr := randf_range(0.12, 0.45 + k * 0.9)
+		var land := w.water_radius() * (pos + (b.x * cos(ang) + b.z * sin(ang)) * rr).normalized()
+		var t := randf_range(0.22, 0.6 + k * 0.3)
+		w.get_tree().create_timer(t, false).timeout.connect(func() -> void:
+			if is_instance_valid(w):
+				w.water_wake(land, 0.012 + 0.01 * k, 0.12, 0.2))
 
 
 ## A cannon shell exploding under the water: a tall column of water shoots up (10-15 m),
@@ -364,7 +386,7 @@ uniform float age = 0.0;          // 0 .. 1 over the life of the fireball
 uniform float smoke = 0.0;        // 1 = turns into dark smoke
 uniform float seed = 0.0;
 varying vec3 lp;
-float h3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float h3(vec3 p) { uvec3 q = uvec3(ivec3(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2798796415u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
 float n3(vec3 p) {
 	vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
 	float a = mix(mix(h3(i), h3(i + vec3(1.0,0.0,0.0)), f.x), mix(h3(i + vec3(0.0,1.0,0.0)), h3(i + vec3(1.0,1.0,0.0)), f.x), f.y);

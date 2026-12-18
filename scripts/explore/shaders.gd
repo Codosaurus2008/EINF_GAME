@@ -4,8 +4,11 @@ extends RefCounted
 
 static var _cache := {}
 
+## (the noise lattice uses an integer hash: the usual fract(sin(x) * 43758) hash gave different
+## values for the same corner seen from two neighbouring cells on this graphics chip - the cell
+## edges showed as hard straight lines: shards in the clouds, little squares on the water)
 const NOISE_FUNCS := """
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hash(vec2 p) { uvec2 q = uvec2(ivec2(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
 float noise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
@@ -172,7 +175,7 @@ void fragment() {
 """
 
 const NOISE3 := """
-float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float hash3(vec3 p) { uvec3 q = uvec3(ivec3(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2798796415u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
 float noise3(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
@@ -298,11 +301,16 @@ void fragment() {
 ## Cloud shell around a round planet (lit by the sun, flash = lightning)
 const CLOUD_SHELL := """
 shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never, blend_mix;
+// The cloud layer: one big sphere round the planet. Where the clouds are is worked out for every
+// pixel from the exact point where the view ray meets the sphere (not from the triangles: the
+// big flat triangles of the sphere showed through as hard-edged shards in the sky), and only
+// the one face the camera really looks at is drawn (no doubled layers).
+render_mode unshaded, cull_disabled, depth_draw_never, blend_mix, fog_disabled;
 uniform vec4 color : source_color = vec4(1.0, 1.0, 1.0, 0.8);
 uniform float cover = 0.5;
 uniform float speed = 0.01;
 uniform float flash = 0.0;
+uniform float shell_r = 300.0;
 uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
 varying vec3 wp;
 """ + NOISE3 + """
@@ -310,7 +318,18 @@ void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 void fragment() {
-	vec3 d = normalize(wp);
+	vec3 o = CAMERA_POSITION_WORLD;
+	vec3 rd = normalize(wp - o);
+	bool inside = length(o) < shell_r;
+	if (inside == FRONT_FACING) { discard; }
+	float b = dot(o, rd);
+	float c = dot(o, o) - shell_r * shell_r;
+	float h = b * b - c;
+	if (h < 0.0) { discard; }
+	h = sqrt(h);
+	float t = inside ? (-b + h) : (-b - h);
+	if (t < 0.0) { discard; }
+	vec3 d = normalize(o + rd * t);
 	float n = fbm3(d * 6.0 + vec3(TIME * speed, 0.0, TIME * speed * 0.7));
 	float a = smoothstep(cover, cover + 0.25, n);
 	float light = clamp(dot(d, sun_dir) * 1.3 + 0.35, 0.08, 1.0);
@@ -389,6 +408,21 @@ uniform float amb_day = 0.6;
 uniform float amb_night = 0.07;
 global uniform float sw_wet;
 global uniform float sw_snow;
+global uniform sampler2D sw_flood : filter_linear, repeat_disable;
+global uniform sampler2D sw_flood_prev : filter_linear, repeat_disable;
+global uniform vec3 sw_flood_c;
+global uniform vec3 sw_flood_t1;
+global uniform vec3 sw_flood_t2;
+global uniform vec4 sw_flood_k;
+// flood water on the land (FloodSim): r surface, g depth (dry: -damp, or -2 - damp), b a flow
+vec4 flood_at(vec3 p) {
+	if (sw_flood_k.y < 0.5) { return vec4(0.0, -2.0, 0.0, 0.0); }
+	vec3 q = normalize(p) * sw_flood_k.z - sw_flood_c;
+	vec2 uv = vec2(dot(q, sw_flood_t1), dot(q, sw_flood_t2)) / sw_flood_k.x + 0.5;
+	if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { return vec4(0.0, -2.0, 0.0, 0.0); }
+	return mix(texture(sw_flood_prev, uv), texture(sw_flood, uv), sw_flood_k.w);
+}
+float flood_damp(vec4 f) { return f.g > 0.0 ? 1.0 : (f.g > -1.5 ? -f.g : clamp(-f.g - 2.0, 0.0, 1.0)); }
 varying vec3 wp;
 varying vec3 wn;
 vec3 tri_w(vec3 n) { vec3 b = pow(abs(n), vec3(4.0)); return b / (b.x + b.y + b.z); }
@@ -418,17 +452,27 @@ void fragment() {
 	col = mix(col, rock, max(smoothstep(0.22, 0.5, slope) * rock_mix, bare * 0.55));
 	// gravel and loose stones around the rock: granular speckle
 	float grit_k = smoothstep(0.02, 0.25, bare) * (1.0 - smoothstep(0.6, 0.95, bare)) + smoothstep(0.1, 0.25, slope) * (1.0 - smoothstep(0.35, 0.5, slope)) * 0.6;
-	float grit = step(0.55, fract(sin(dot(floor(wp * 9.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453));
+	// (soft speckles from the noise texture: hashed 11 cm cubes made a hard square pattern)
+	float grit = smoothstep(0.56, 0.7, tri(wp + vec3(7.3, 1.9, 4.1), b, 4.2));
 	col *= 1.0 - grit_k * (grit * 0.28 - 0.08);
 	// small stones and darker patches on flat ground
 	col *= 1.0 - smoothstep(0.62, 0.7, d3) * 0.25 * (1.0 - slope);
 	float wet = 0.0;
-	if (shore > 0.5) {
+	float dry_hole = clamp(UV.y, 0.0, 1.0);    // a crater the sea can't reach
+	if (shore > 0.5 && dry_hole < 0.5) {
 		wet = 1.0 - smoothstep(0.0, 1.4, h - water_h);
 		col *= 1.0 - 0.35 * wet;
 		float line = water_h + 0.2 + sin(TIME * 1.2 + wp.x * 0.15 + wp.z * 0.1) * 0.18;
-		float foam = (1.0 - smoothstep(0.0, 0.3, abs(h - line))) * step(0.45, d3);
-		col = mix(col, vec3(0.92, 0.96, 1.0), foam * 0.85);
+		// (a thin broken line of drying foam only: on a flat beach a 30 cm band of height
+		// covered metres of sand, which painted the whole coast white)
+		float foam = (1.0 - smoothstep(0.0, 0.07, abs(h - line))) * smoothstep(0.5, 0.62, d3);
+		col = mix(col, vec3(0.78, 0.8, 0.78), foam * 0.45);
+	}
+	// ground soaked by a flood: dark and glossy, drying slowly after the water has gone
+	float fdamp = flood_damp(flood_at(wp));
+	if (fdamp > 0.0) {
+		col *= 1.0 - 0.38 * fdamp * (1.0 - wet);
+		wet = max(wet, fdamp);
 	}
 	// rain: darker, shiny ground and puddles in the low flat spots
 	float flat_k = 1.0 - smoothstep(0.05, 0.2, slope);
@@ -449,7 +493,7 @@ void fragment() {
 	col = mix(col, col * vec3(1.1, 1.06, 1.0), near_k * smoothstep(0.75, 0.9, d5) * 0.6);
 	// under the sea: colours fade to blue-green with depth, and light ripples (caustics) play
 	// over the sea floor
-	float uw = (shore > 0.5) ? clamp(water_h - h, 0.0, 30.0) : 0.0;
+	float uw = (shore > 0.5) ? clamp(water_h - h, 0.0, 30.0) * (1.0 - dry_hole) : 0.0;
 	float caustic = 0.0;
 	if (uw > 0.0) {
 		col = mix(col, col * vec3(0.32, 0.62, 0.7), clamp(uw / 9.0, 0.0, 0.8));
@@ -502,9 +546,33 @@ global uniform float sw_wet;
 global uniform float sw_snow;
 global uniform vec3 sw_player;
 global uniform vec3 sw_capsule;
+global uniform sampler2D sw_flood : filter_linear, repeat_disable;
+global uniform sampler2D sw_flood_prev : filter_linear, repeat_disable;
+global uniform vec3 sw_flood_c;
+global uniform vec3 sw_flood_t1;
+global uniform vec3 sw_flood_t2;
+global uniform vec4 sw_flood_k;
+// flood water on the land (FloodSim): r surface, g depth (dry: -damp, or -2 - damp), b a flow
+vec4 flood_at(vec3 p) {
+	if (sw_flood_k.y < 0.5) { return vec4(0.0, -2.0, 0.0, 0.0); }
+	vec3 q = normalize(p) * sw_flood_k.z - sw_flood_c;
+	vec2 uv = vec2(dot(q, sw_flood_t1), dot(q, sw_flood_t2)) / sw_flood_k.x + 0.5;
+	if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { return vec4(0.0, -2.0, 0.0, 0.0); }
+	return mix(texture(sw_flood_prev, uv), texture(sw_flood, uv), sw_flood_k.w);
+}
+float flood_damp(vec4 f) { return f.g > 0.0 ? 1.0 : (f.g > -1.5 ? -f.g : clamp(-f.g - 2.0, 0.0, 1.0)); }
 varying float gust_v;
 void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	// flood water: the plants are pushed over by the current
+	vec4 fl = flood_at(MODEL_MATRIX[3].xyz);
+	if (fl.g > 0.02) {
+		vec3 fv = sw_flood_t1 * fl.b + sw_flood_t2 * fl.a;
+		float fs = clamp(length(fv) * 0.3, 0.0, 1.0) * clamp(fl.g * 2.5, 0.2, 1.0);
+		vec3 bend = (length(fv) > 0.01 ? normalize(fv) : vec3(0.0)) * fs * 0.6 - normalize(w) * fs * 0.25;
+		bend += vec3(sin(TIME * 5.0 + w.x), 0.0, cos(TIME * 4.3 + w.z)) * fs * 0.06;
+		VERTEX += (inverse(MODEL_MATRIX) * vec4(bend * (1.0 - UV.y), 0.0)).xyz;
+	}
 	float a = TIME * (1.2 + sw_wind * 1.6) + dot(w, vec3(0.31, 0.27, 0.23));
 	float k = sway * (1.0 - UV.y) * (0.4 + sw_wind * 1.2);
 	VERTEX += vec3(sin(a), sin(a * 1.3 + 1.0) * 0.4, cos(a * 0.8)) * k;
@@ -681,6 +749,14 @@ static func ensure_globals() -> void:
 	RenderingServer.global_shader_parameter_add("sw_snow", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
 	RenderingServer.global_shader_parameter_add("sw_player", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0, -9999, 0))
 	RenderingServer.global_shader_parameter_add("sw_capsule", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0, -9999, 0))
+	var blank := Image.create(2, 2, false, Image.FORMAT_RGBAF)
+	blank.fill(Color(0, -2.0, 0, 0))
+	RenderingServer.global_shader_parameter_add("sw_flood", RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D, ImageTexture.create_from_image(blank))
+	RenderingServer.global_shader_parameter_add("sw_flood_prev", RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D, ImageTexture.create_from_image(blank))
+	RenderingServer.global_shader_parameter_add("sw_flood_c", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.ZERO)
+	RenderingServer.global_shader_parameter_add("sw_flood_t1", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.RIGHT)
+	RenderingServer.global_shader_parameter_add("sw_flood_t2", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.FORWARD)
+	RenderingServer.global_shader_parameter_add("sw_flood_k", RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(100.0, 0.0, 100.0, 0.0))
 
 
 static func set_wind(w: float) -> void:
@@ -697,6 +773,28 @@ static func set_player(p: Vector3) -> void:
 static func set_capsule(p: Vector3) -> void:
 	ensure_globals()
 	RenderingServer.global_shader_parameter_set("sw_capsule", p)
+
+
+## Flood water on the land (FloodSim): the picture and where it lies; on = 0 switches it off
+## prev: the step before (the shaders blend from it to tex by set_flood_blend; null = the same)
+static var _flood_k := Vector4(100.0, 0.0, 100.0, 1.0)
+static func set_flood(tex: Texture2D, c: Vector3, t1: Vector3, t2: Vector3, size: float, on: float, planet_r: float, prev: Texture2D = null) -> void:
+	ensure_globals()
+	RenderingServer.global_shader_parameter_set("sw_flood", tex)
+	RenderingServer.global_shader_parameter_set("sw_flood_prev", prev if prev != null else tex)
+	RenderingServer.global_shader_parameter_set("sw_flood_c", c)
+	RenderingServer.global_shader_parameter_set("sw_flood_t1", t1)
+	RenderingServer.global_shader_parameter_set("sw_flood_t2", t2)
+	_flood_k = Vector4(size, on, planet_r, 0.0 if prev != null else 1.0)
+	RenderingServer.global_shader_parameter_set("sw_flood_k", _flood_k)
+
+
+## How far the flood has blended from the step before to the latest one (0 .. 1)
+static func set_flood_blend(k: float) -> void:
+	if absf(_flood_k.w - k) < 0.002:
+		return
+	_flood_k.w = k
+	RenderingServer.global_shader_parameter_set("sw_flood_k", _flood_k)
 
 
 ## Rain makes ground and plants wet (darker, shiny, puddles); snow settles on top surfaces

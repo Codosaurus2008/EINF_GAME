@@ -15,20 +15,21 @@ signal impact(kind: String, strength: float, message: String)   # for messages a
 const ACCEL := 26.0
 const DRAG := 1.5               # higher = stops faster (top speed = ACCEL / DRAG)
 const TURN_KEYS := 1.8          # arrow keys: turning speed (radians per second)
-const SIZE := 0.5               # the capsule model is shown at half its built size (about 1.3 m long)
-const HOVER := 0.6              # lowest height of the capsule's centre above the ground
+const SIZE := 0.75              # the capsule model is shown at 3/4 of its built size (about 2 m long; was 1.3 m)
+const HOVER := 0.9              # lowest height of the capsule's centre above the ground
 # hitting solid ground: speed into the surface (m/s)
 const SAFE_HIT := 6.0           # below: no damage
 const CRASH_HIT := 13.0         # above: crash
 # on water
-const FLOAT := 0.18             # how high the capsule's centre floats above the water
-const WATER_DRAG := 0.3           # (thin, runny water: the capsule glides further)
+const FLOAT := 0.27             # how high the capsule's centre floats above the water
+const WATER_DRAG := 0.07           # (thin, runny water: the capsule glides further)
 const TAKEOFF_SPEED := 8.0
 const BOOST := 4.5              # Shift: top speed x this (17 -> 78 m/s, smoothly ramped)
 const BOOST_RAMP := 2.6         # how fast the boost builds up (it fades a bit slower)
 ## The capsule stays inside the planet's air: a firm ceiling above the ground (no flying off
 ## into space - planets are travelled to through the ship's planet selection)
 const MAX_ALT := 150.0
+const ANCHORED := true          # it stays where it landed (anchored legs): floods wash around it
 
 var world: SphereWorld
 var vel := Vector3.ZERO
@@ -46,6 +47,9 @@ var wave_roll := 0.0
 var float_h := 0.0              # floating: height of the wave under the capsule
 var noise_t := 0.0
 var surfing := false
+var diving := false             # under water (Z dives from the surface and comes back up)
+var surface_req := false        # Z pressed while diving: swim up to the surface
+var _z_prev := false
 var touching := false           # was touching the ground / water last frame
 var takeoff_t := 0.0            # > 0 while lifting off the water (no landing checks then)
 var sensitivity := 0.0028
@@ -102,6 +106,8 @@ func speed() -> float:
 func state() -> String:
 	if crashed():
 		return "Crashed"
+	if diving:
+		return "Diving"
 	if surfing:
 		return "Water surfing"
 	if landed:
@@ -131,6 +137,7 @@ func place(p: Vector3, dir: Vector3) -> void:
 		heading = SphereTerrain.surface_basis(u, 0.0).z
 	pitch = 0.0
 	vel = Vector3.ZERO
+	diving = false
 	surfing = world.is_water(position) and altitude() < 1.0
 	_orient(0.0)
 
@@ -149,6 +156,12 @@ func _key(k: Key) -> float:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("capsule", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	t += delta
 	shake = maxf(0.0, shake - delta * 2.0)
 	var u := up()
@@ -177,14 +190,40 @@ func _process(delta: float) -> void:
 	# the boost builds up and fades smoothly (no jolt)
 	boost_k = move_toward(boost_k, boost, delta * BOOST_RAMP * (1.0 if boost > boost_k else 1.4))
 	boost = boost_k
+	# Z: dive from the water surface / swim back up
+	var z_now := controls and not crashed() and Input.is_physical_key_pressed(KEY_Z)
+	if z_now and not _z_prev:
+		if surfing and _sea_here(position) and world.swim_depth(position) > 3.0:
+			_start_dive()
+		elif diving:
+			surface_req = true
+	_z_prev = z_now
+	if diving:
+		_dive(delta, thrust, side, lift, boost)
+		_orient(delta)
+		return
 	if surfing:
 		_surf(delta, thrust, side, lift, boost)
 		_orient(delta)
 		return
+	if (landed or crashed()) and world.flood and world.flood.busy() and not ANCHORED:
+		# caught by a flood on the ground: the capsule floats up and drifts with the current
+		var fd := world.flood.depth_at(position)
+		if fd > 0.22:
+			var fl := world.flood.flow_at(position)
+			var np := position + fl * delta * 0.45
+			position = np.normalized() * (world.terrain.surface_radius(np) + fd + 0.12)
+			shake = maxf(shake, clampf(fl.length() * 0.035, 0.03, 0.3))
+			wave_roll = sin(t * 1.9) * clampf(fl.length() * 0.05, 0.02, 0.2)
+			if not crashed() and (thrust != 0.0 or lift > 0.0 or side != 0.0):
+				landed = false
+				vel = u * 4.0
+			_orient(delta)
+			return
 	if landed or crashed():
 		vel = Vector3.ZERO
 		landed = true
-		position = u * (world.floor_radius(position) + HOVER - 0.13)
+		position = u * (world.floor_radius(position) + HOVER - 0.2)
 		if not crashed() and (thrust != 0.0 or lift > 0.0 or side != 0.0):
 			landed = false
 			vel = u * 4.0
@@ -265,7 +304,7 @@ func _surf(delta: float, thrust: float, side: float, lift: float, boost: float) 
 	position = nxt.normalized() * (world.water_radius() + FLOAT + float_h)
 	var down_slope := heading * (hb - hf) / 1.2 + right() * (hl - hr) / 0.9
 	vel += down_slope * world.gravity * 0.35 * delta
-	vel *= exp(-0.04 * sp * delta)
+	vel *= exp(-0.012 * sp * delta)
 	pitch = 0.0
 	# wake: the hull pushes the water every frame. A push that moves along with the capsule
 	# draws the real V-shaped wake in the simulated waves (like behind a boat), and the hull
@@ -309,6 +348,109 @@ func _surf(delta: float, thrust: float, side: float, lift: float, boost: float) 
 			impact.emit("info", 0.0, "Need more speed to take off from the water (W).")
 
 
+## Is p over the open sea (not a lake or a stream)?
+func _sea_here(p: Vector3) -> bool:
+	return absf(world.swim_surface(p) - world.water_radius()) < 0.01
+
+
+## The capsule goes under: it sinks with its nose a little down and keeps a part of its speed
+func _start_dive() -> void:
+	var u := up()
+	surfing = false
+	diving = true
+	surface_req = false
+	pitch = -0.3
+	vel -= u * vel.dot(u)
+	vel = vel * 0.6 - u * 2.0
+	spray.emitting = false
+	for shp: CPUParticles3D in sheets:
+		shp.emitting = false
+	world.splash(position, 0.35)
+	world.add_ripple(position, 0.5, 0.8)
+	impact.emit("info", 0.0, "Diving. W swims where the nose points, Space / C up and down, Z back to the surface.")
+
+
+## Under water: the capsule swims like a small submarine in thin water - mouse / arrows aim
+## the nose (also up and down), W S forward and back, A D sideways, Space up, C down, Shift
+## faster, Z up to the surface. It glides on after you let go. The seabed, reefs and rocks stop it.
+func _dive(delta: float, thrust: float, side: float, lift: float, boost: float) -> void:
+	var u := up()
+	var sr := world.swim_surface(position)
+	if sr == -INF or not _sea_here(position):
+		# (drifted into a lake, a flood or onto a beach: up to the surface there, or onto the ground)
+		diving = false
+		surface_req = false
+		pitch = 0.0
+		if world.is_water(position) and sr > -INF and absf(sr - world.water_radius()) < 0.5:
+			surfing = true
+			position = u * (sr + FLOAT)
+			vel -= u * vel.dot(u)
+		else:
+			landed = true
+			vel = Vector3.ZERO
+			position = u * (world.floor_radius(position) + HOVER - 0.2)
+		return
+	var surf_r := sr + world.wave_at(position)
+	if surface_req:
+		lift = 1.0
+	var bk := minf(boost, 2.2)
+	var acc := nose() * thrust * ACCEL * 0.55 * bk + right() * side * ACCEL * 0.35 + u * lift * ACCEL * 0.45
+	vel += acc * delta
+	vel *= exp(-0.5 * delta)                         # thin water: it glides far
+	if thrust == 0.0 and side == 0.0 and lift == 0.0:
+		vel -= u * vel.dot(u) * minf(1.0, delta * 0.8)   # (hangs in the water when nothing is pressed)
+	var nxt := position + vel * delta
+	# the seabed
+	var floor_r := world.terrain.surface_radius(nxt) + 0.65
+	if nxt.length() < floor_r:
+		var nu := nxt.normalized()
+		nxt = nu * floor_r
+		var into := vel.dot(nu)
+		if into < 0.0:
+			vel -= nu * into
+			vel *= 0.97
+	# reefs, rocks, pillars: slide around them
+	for o: Array in world.obstacles_near(nxt):
+		if o.size() > 2 and int(o[2]) == 1:
+			continue
+		var c: Vector3 = o[0]
+		var d := nxt - c
+		var rr := float(o[1]) + 0.75
+		if d.length_squared() < rr * rr and d.length_squared() > 0.0001:
+			var n2 := d.normalized()
+			nxt = c + n2 * rr
+			var into2 := vel.dot(n2)
+			if into2 < 0.0:
+				vel -= n2 * into2
+	# the surface: swimming up through it brings the capsule out on top (it floats again)
+	var top_r := surf_r - 0.3
+	if nxt.length() > top_r:
+		var nu2 := nxt.normalized()
+		if lift > 0.0 or vel.dot(nu2) > 1.0 or surface_req:
+			diving = false
+			surface_req = false
+			surfing = true
+			position = nu2 * (world.water_radius() + FLOAT + world.wave_at(nxt))
+			float_h = world.wave_at(nxt)
+			vel -= nu2 * vel.dot(nu2)
+			pitch = 0.0
+			world.splash(position, 0.3 + vel.length() / 40.0)
+			world.add_ripple(position, 0.4, 0.7)
+			impact.emit("info", 0.0, "Floating on the water. W surf, Z dive again.")
+			return
+		nxt = nu2 * top_r
+		var rad := vel.dot(nu2)
+		if rad > 0.0:
+			vel -= nu2 * rad
+	position = nxt
+	# near the surface a fast capsule still draws a wake
+	wake_t -= delta
+	var sp := vel.length()
+	if sp > 3.0 and wake_t <= 0.0 and surf_r - position.length() < 1.5:
+		wake_t = 0.2
+		world.water_wake(position.normalized() * world.water_radius(), 0.012, 0.15, 0.6)
+
+
 ## First touch of the water: perfect, hard or failed landing
 func _water_landing(v: Vector3) -> void:
 	var u := up()
@@ -323,7 +465,13 @@ func _water_landing(v: Vector3) -> void:
 	var dmg := 0.0
 	var kind := ""
 	var msg := ""
-	if angle < 28.0 and spd < 40.0 and belly_first:
+	if down < 4.0 and spd < 12.0:
+		# settling down slowly (straight down, hovering in): always a soft touch-down
+		kind = "perfect"
+		keep = 0.9
+		size = 0.4 + spd / 20.0
+		msg = ""
+	elif angle < 28.0 and spd < 40.0 and belly_first:
 		kind = "perfect"
 		keep = 0.88
 		size = 0.6 + spd / 20.0
@@ -349,7 +497,7 @@ func _water_landing(v: Vector3) -> void:
 	world.add_ripple(position, clampf(size * 0.6, 0.3, 2.5))
 	# the hull slams into the water: a deep push (rings spread out over the real waves) and a
 	# patch of white foam that drifts apart; fast and flat = spray thrown out to both sides
-	world.water_wake(position, clampf(0.04 + size * 0.05, 0.04, 0.35), clampf(0.5 + size * 0.25, 0.5, 1.0), clampf(0.6 + size * 0.45, 0.6, 3.0))
+	world.water_wake(position, clampf(0.04 + size * 0.05, 0.04, 0.35), clampf(0.25 + size * 0.12, 0.25, 0.5), clampf(0.6 + size * 0.3, 0.6, 2.0))
 	if flat > 8.0:
 		for sx: float in [-1.0, 1.0]:
 			Effects.spray(world, position.normalized() * world.water_radius() + right() * sx * 0.4, u, (right() * sx - flat_v.normalized()).normalized(), clampf(flat / 20.0, 0.4, 2.0))
@@ -411,7 +559,7 @@ func _collide() -> void:
 			continue                      # (detailed outlines are for walkers)
 		var c: Vector3 = o[0]
 		var d := position - c
-		var rr := float(o[1]) + 0.6
+		var rr := float(o[1]) + 0.9
 		if d.length_squared() < rr * rr:
 			var n2 := d.normalized()
 			var into2 := -vel.dot(n2)
@@ -548,7 +696,7 @@ func _rod_contacts(delta: float) -> void:
 		rod_on_ice[i] = ice
 	# the water and the ice hold the capsule back a little; scraping makes it shake
 	if wet_n > 0:
-		vel *= exp(-0.1 * wet_n * delta)
+		vel *= exp(-0.03 * wet_n * delta)
 	if ice_n > 0:
 		vel -= flat_v * minf(1.0, 0.12 * ice_n * delta)
 		shake = maxf(shake, 0.05 + clampf(flat / 40.0, 0.0, 0.12))

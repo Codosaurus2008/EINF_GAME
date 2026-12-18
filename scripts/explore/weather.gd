@@ -105,6 +105,12 @@ func next_kind() -> void:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("weather", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	if kinds.is_empty():
 		return
 	timer -= delta

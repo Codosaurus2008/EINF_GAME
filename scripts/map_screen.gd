@@ -56,20 +56,29 @@ var dim := 0.0                             # the map darkens a little while the 
 var ship_tex: Texture2D
 
 
+var map_guide: Button = null
+var ship_guide: Button = null
+
+
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	stars = Art.make_stars(260, Vector2(1280, 720), 7)
 	main.make_top_bar(self, "map")
 
 	info_panel = UI.panel()
-	info_panel.position = Vector2(960, 70)
-	info_panel.custom_minimum_size = Vector2(304, 0)
+	info_panel.custom_minimum_size = Vector2(292, 0)
 	add_child(info_panel)
+	UI.pin_top_right(info_panel, 12.0, 70.0)
 	info_box = VBoxContainer.new()
-	info_box.add_theme_constant_override("separation", 6)
+	info_box.add_theme_constant_override("separation", 8)
+	info_box.custom_minimum_size = Vector2(268, 0)
 	info_panel.add_child(info_box)
+	info_box.child_entered_tree.connect(func(n: Node): _tame.call_deferred(n))
 
-	goal_label = UI.label("Goal: free every planet from the Umbra and free the Sun", 15, UI.SOFT)
+	map_guide = UI.guide_button(self, "Welcome to Sunward",
+		"The Umbra hold every planet. Free them one by one, from the asteroid belt to the Sun.\n\n·  Click a planet to see it. The next one to free has a Free! button: that starts a battle.\n·  On a freed planet you land, catch animals and set up a shard mine.\n·  Army: fly into your ship - your crew, feeding and hybreeding.\n\nThe small (i) buttons explain more.",
+		UI.GOLD, Vector2(16, 676), Vector2(16, 400), 360.0)
+	goal_label = UI.label("", 15, UI.SOFT)       # (the goal is in the page's (i) now)
 	goal_label.position = Vector2(20, 690)
 	add_child(goal_label)
 	if ResourceLoader.exists("res://art/ship/ship_exterior.png"):
@@ -277,6 +286,8 @@ func leave_ship() -> void:
 		interior.interactive = false
 		interior.close_popups()
 	ship_state = "flying_out"
+	if ship_guide != null and is_instance_valid(ship_guide):
+		ship_guide.visible = false
 	_apply_trip()
 
 
@@ -297,8 +308,17 @@ func _advance_trip(delta: float) -> void:
 		ship_state = "ship"
 		interior.interactive = true
 		queue_redraw()
+		if ship_guide == null or not is_instance_valid(ship_guide):
+			ship_guide = UI.guide_button(self, "Your ship",
+			"Your crew lives here. Click a creature to see it, feed it with shards (4 feedings = 1 level) or sell it.\n\n·  Each planet's genmod lab (planet menu on the map) fuses 3 of its animals into a creature.\n·  Hybreeding: two creatures of level 4 or more make a hybrid with both elements.",
+			UI.CYAN, Vector2(16, 676), Vector2(16, 470), 380.0)
+		ship_guide.visible = true
+		map_guide.visible = false
 	elif ship_state == "flying_out" and trip <= 0.0:
 		ship_state = "map"
+		map_guide.visible = true
+		if ship_guide != null and is_instance_valid(ship_guide):
+			ship_guide.visible = false
 		cam_c = saved_cam_c
 		cam_z = saved_cam_z
 		cam_roll = saved_cam_roll
@@ -483,36 +503,138 @@ func _status(n: int) -> String:
 	return "locked"
 
 
+## Shard mine equipment for a freed planet: buy the kit on the ship, then build it on the planet
+func _mine_box(n: int) -> void:
+	var pid: String = Game.PLANETS[n]["id"]
+	if not Game.mine_of(pid).is_empty():
+		return
+	if int(Game.mine_kits.get(pid, 0)) > 0:
+		# unused equipment: back to the ship, shards refunded (buy it again any time)
+		var rb := UI.button("Send equipment back  ·  +%d shards" % Game.mine_kit_price(n), UI.GREY.lightened(0.3), Vector2(268, 34), 13)
+		rb.pressed.connect(func():
+			if Game.return_kit(n):
+				_show_info(n))
+		info_box.add_child(rb)
+		return
+	var why := Game.can_buy_kit(n)
+	var kb := UI.button("Mine equipment  ·  %d shards" % Game.mine_kit_price(n), UI.SHARD, Vector2(268, 38), 14)
+	kb.disabled = why != ""
+	kb.pressed.connect(func():
+		if Game.buy_kit(n):
+			_show_info(n))
+	info_box.add_child(kb)
+
+
+func _tame(n: Node) -> void:
+	if not is_instance_valid(n):
+		return
+	if n is Label and n.get_parent() == info_box:
+		var l := n as Label
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size.x = 0.0
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	elif n is Button:
+		var b := n as Button
+		b.custom_minimum_size.x = minf(b.custom_minimum_size.x, 268.0)
+		b.clip_text = true
+	for c in n.get_children():
+		_tame(c)
+
+
 func _show_info(n: int) -> void:
 	for c in info_box.get_children():
 		c.queue_free()
 	var pl: Dictionary = Game.PLANETS[n]
 	var status := _status(n)
-	info_box.add_child(UI.label(pl["name"], 28, Color(pl["accent"]).lerp(UI.TEXT, 0.4)))
-	info_box.add_child(UI.label("%s  ·  occupied by the Umbra" % pl["kind"] if n > Game.conquered else pl["kind"], 15, UI.GOLD))
-	info_box.add_child(UI.wrap_label(pl["desc"], 14, UI.SOFT, 270))
-	info_box.add_child(UI.label("People: %s" % pl["species"], 16))
-	info_box.add_child(UI.label("Tools: %s" % pl["tool"], 16))
-	info_box.add_child(UI.label("Element strength", 17, UI.CYAN))
-	info_box.add_child(UI.strength_line(pl["strength"], 36.0, 220.0))
-
-	var sep := HSeparator.new()
-	info_box.add_child(sep)
+	var st: Dictionary = Game.STRENGTHS[pl["strength"]]
+	# name + (i) with everything to read about the planet
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	info_box.add_child(head)
+	var nm := UI.label(pl["name"], 26, Color(pl["accent"]).lerp(UI.TEXT, 0.4))
+	nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(nm)
+	var more := "%s.\n\n%s\n\nPeople: %s  ·  Tools: %s\nElement strength: %s - %s" % [pl["kind"], pl["desc"], pl["species"], pl["tool"], st["name"], st["desc"]]
 	match status:
 		"united":
-			info_box.add_child(UI.label("Free! Its folk are in your crew" if n > 0 else "Your home", 17, UI.GREEN))
+			more += "\n\nFree! Land on it, catch its animals and carry them to your capsule (E). Fly up to the ship, then fuse them in its genmod lab.\n\nShard mine: buy the mine equipment here, land and carry the crate to a good place - the planet's dangers decide where a mine survives. It makes %.0f shards a minute until it is full." % Game.mine_rate(n)
+			if n == Game.conquered:
+				more += "\n\nYour ship is here (front line)."
+		"next":
+			more += "\n\nThe Umbra hold %s with its stolen %s. The battle has several combats: win %d before you lose %d.\n\nFree it first - then you can land, catch its animals and genmod creatures with its element." % [pl["name"], st["name"], Game.WIN_ROUNDS, Game.LIVES]
+		"locked":
+			more += "\n\nFree %s first." % Game.PLANETS[Game.conquered + 1]["name"]
+	head.add_child(UI.info_button(pl["name"], more, Color(pl["accent"]).lerp(UI.CYAN, 0.4)))
+	# what kind of world and who holds it
+	var chip := {"united": ["Free" if n > 0 else "Your home", UI.GREEN], "next": ["Held by the Umbra", UI.RED.lightened(0.2)], "locked": ["Held by the Umbra (locked)", UI.SOFT]}
+	info_box.add_child(UI.label("%s  ·  %s" % [pl["kind"], chip[status][0]], 14, chip[status][1]))
+	# its element strength: symbol, name and what it does
+	info_box.add_child(UI.strength_line(pl["strength"], 30.0, 220.0))
+	# the planet's numbers
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 2)
+	info_box.add_child(grid)
+	var rows: Array = [["People", pl["species"]], ["Tools", pl["tool"]]]
+	var pid := str(pl["id"])
+	if Biomes.ALL.has(pid):
+		var caught := 0
+		for k: String in Game.sampled:
+			if k.begins_with(pid + ":"):
+				caught += 1
+		rows.append(["Animals", "%d of %d species caught" % [caught, Biomes.planet_species(pid).size()]])
+		rows.append(["In the lab", "%d animal%s" % [Game.sample_count(pid), "" if Game.sample_count(pid) == 1 else "s"]])
+	var crew := 0
+	for u in Game.units:
+		if (u["species"] as Array).has(pid):
+			crew += 1
+	rows.append(["Your crew", "%d with this element" % crew])
+	match status:
+		"united":
 			if Game.can_develop(n):
-				var built := Game.buildings_on(pl["id"]).size()
-				var vb := UI.button("Land on %s" % pl["name"], UI.GREEN, Vector2(270, 46), 18)
+				var m: Array = Game.mine_of(pid)
+				if not m.is_empty():
+					var mb: Dictionary = m[1]
+					rows.append(["Shard mine", "WRECKED" if mb.get("damaged", false) else "%d / %d shards%s" % [Game.mine_stock(pid), Game.mine_cap(n), "  (full)" if Game.mine_stock(pid) >= Game.mine_cap(n) else ""]])
+				elif int(Game.mine_kits.get(pid, 0)) > 0:
+					rows.append(["Shard mine", "equipment on board"])
+				else:
+					rows.append(["Shard mine", "none yet"])
+				rows.append(["Mine output", "%.0f shards / min" % Game.mine_rate(n)])
+				rows.append(["Buildings", "%d  ·  %d discoveries" % [Game.buildings_on(pid).size(), Game.dev_state(pid)["found"].size()]])
+			if n == Game.conquered:
+				rows.append(["Your ship", "here (front line)"])
+		"next":
+			rows.append(["Battle", "win %d combats, %d lives" % [Game.WIN_ROUNDS, Game.LIVES]])
+	for r: Array in rows:
+		grid.add_child(UI.label(str(r[0]), 13, UI.SOFT))
+		var v := UI.label(str(r[1]), 13, UI.TEXT)
+		v.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.custom_minimum_size = Vector2(170, 0)
+		grid.add_child(v)
+	match status:
+		"united":
+			if Game.can_develop(n):
+				var vb := UI.button("Land on %s" % pl["name"], UI.GREEN, Vector2(268, 44), 17)
 				vb.pressed.connect(func(): main.show_planet(n))
 				info_box.add_child(vb)
-				var where := "Your ship is here (front line)" if n == Game.conquered else "Freed earlier"
-				var found: int = Game.dev_state(pl["id"])["found"].size()
-				info_box.add_child(UI.label("%s  ·  %d buildings  ·  %d discoveries" % [where, built, found], 14, UI.SOFT))
+				_mine_box(n)
 		"next":
-			info_box.add_child(UI.wrap_label("The Umbra hold %s with its stolen %s.\nThe fight has several combats: win %d before you lose %d, buying creatures and seats with your coins." % [pl["name"], Game.STRENGTHS[pl["strength"]]["name"], Game.WIN_ROUNDS, Game.LIVES], 14, UI.TEXT, 270))
-			var b := UI.button("Free %s!" % pl["name"], UI.GOLD, Vector2(270, 46), 18)
+			var b := UI.button("Free %s!" % pl["name"], UI.GOLD, Vector2(268, 44), 17)
 			b.pressed.connect(func(): main.show_battle(n))
 			info_box.add_child(b)
-		"locked":
-			info_box.add_child(UI.wrap_label("Free %s first." % Game.PLANETS[Game.conquered + 1]["name"], 14, UI.SOFT, 270))
+	# the genmod lab of this planet: its animals you brought up to the ship
+	if Biomes.ALL.has(str(pl["id"])):
+		var cnt := Game.sample_count(pl["id"])
+		var gb := UI.button("Genmod lab  ·  %d" % cnt, UI.PINK, Vector2(268, 38), 15)
+		gb.pressed.connect(func():
+			var lab := GenmodLab.open(self, str(pl["id"]), func(_u: Dictionary): pass)
+			lab.tree_exited.connect(func():
+				if is_inside_tree() and not is_queued_for_deletion():
+					_show_info(n)))
+		info_box.add_child(gb)
+		var gp: Array = Game.guide_progress(str(pl["id"]))
+		var fgb := UI.button("Field guide  ·  %d / %d%s" % [gp[0], gp[1], "  ·  legend!" if Game.legend_unlocked(str(pl["id"])) else ""], UI.GREEN, Vector2(268, 34), 14)
+		fgb.pressed.connect(func(): FieldGuide.open(self, str(pl["id"])))
+		info_box.add_child(fgb)

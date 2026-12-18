@@ -48,6 +48,12 @@ func interact(screen: Node) -> void:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("field_object", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	t += delta
 	if spin:
 		spin.rotation.y += delta * 0.6

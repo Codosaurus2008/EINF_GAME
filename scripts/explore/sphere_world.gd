@@ -37,7 +37,7 @@ var base_ambient := 0.6
 var base_sun := 1.0
 
 # day and night: the sun circles the planet. phase 0 = noon at the landing place.
-var day_length := 420.0         # seconds for one full day
+var day_length := 600.0         # seconds for one full day (10 minutes; was 7)
 var phase := -0.9               # start in the morning
 var time_scale := 1.0           # F7 (test) makes time run faster
 var sun_b := Vector3.RIGHT      # second axis of the sun's circle
@@ -45,12 +45,15 @@ var sun_tilt := 0.35
 var viewer := Vector3.ZERO      # camera position (set by the ExploreScreen every frame)
 var daylight := 1.0             # 0 = night .. 1 = day where the viewer is
 var sun_height := 1.0           # sine of the sun's height above the viewer's horizon
+var occupied := false           # held by the Umbra: dark and bad - a red-black sky, weak light, Umbra spires
 var cur_ambient := 0.6
 var cur_sun := 1.0
 var terrain_mat: ShaderMaterial
 var water_mat: ShaderMaterial = null   # (ice / lava only; the sea is `water`)
 var ice_marks: IceScratches = null     # scratches the capsule's rods leave in frozen lakes
 var water: WaterSurface = null
+var flood: FloodSim = null       # water on the land (tsunamis, storm surge)
+signal notice(text: String)        # a message for the player (tsunami warnings)
 var terrain_lod: TerrainLOD = null
 var rivers_node: Rivers = null
 var atmo_mat: ShaderMaterial
@@ -108,6 +111,8 @@ func build(planet_id: String) -> void:
 	await _step(0.24, "Marking places")
 	_sites()
 	_objects()
+	if occupied:
+		_umbra_spires()
 	await _step(0.28, "Growing plants")
 	var entries: Array = biome["props"]
 	for i in entries.size():
@@ -115,6 +120,7 @@ func build(planet_id: String) -> void:
 		await _step(0.28 + 0.42 * float(i + 1) / entries.size(), "Growing plants")
 	_inst_build_all()
 	_free_variants()
+	_floaters()
 	_showcase()
 	await _step(0.72, "Growing plants")
 	_b_valley()
@@ -232,7 +238,7 @@ func _b_terrain(planet_id: String) -> void:
 	landing_dir = SolarSystem.LANDING.normalized()
 	sun_b = landing_dir.cross(Vector3(0.3, 0, 1)).normalized()
 	sun_tilt = SolarSystem.TILT
-	day_length = float(biome.get("day_length", 420.0))
+	day_length = float(biome.get("day_length", 600.0))
 	_sun_from_phase()
 	terrain = SphereTerrain.new(pid, biome["terrain"], radius, water_level, landing_dir)
 	var tconf: Dictionary = biome["terrain"]
@@ -300,7 +306,11 @@ func player_speed() -> float:
 # ================================================================== water and sounds
 ## Open water (deep enough to land on / swim in), not ice or lava
 func is_water(p: Vector3) -> bool:
-	return str(biome["water"]) == "ocean" and terrain.height(p.normalized()) < water_level - 0.4
+	if str(biome["water"]) != "ocean":
+		return false
+	var u := p.normalized()
+	var h := terrain.height(u)
+	return h < water_level - 0.4 and terrain.is_sea(u, h)
 
 
 func water_radius() -> float:
@@ -316,8 +326,10 @@ func is_ice(p: Vector3) -> bool:
 ## (with its waves), a lake, a river or a stream - or -INF where there is none
 func liquid_surface(p: Vector3) -> float:
 	var u := p.normalized()
-	if str(biome["water"]) == "ocean" and terrain.height(u) < water_level:
+	if str(biome["water"]) == "ocean" and terrain.is_sea(u):
 		return water_radius() + wave_at(p)
+	if flood and flood.depth_at(p) > 0.02:
+		return radius + terrain.height(u) + flood.depth_at(p)
 	if terrain.river_liquid == "water" and (not terrain.rivers.is_empty() or not terrain.lakes.is_empty()):
 		var ws := terrain.water_surface(u)
 		if ws > -INF:
@@ -353,8 +365,13 @@ func ground_color(p: Vector3) -> Color:
 ## or -INF where there is none (streams and small pools are too shallow to swim)
 func swim_surface(p: Vector3) -> float:
 	var u := p.normalized()
-	if str(biome["water"]) == "ocean" and terrain.height(u) < water_level:
+	if str(biome["water"]) == "ocean" and terrain.is_sea(u):
 		return water_radius()
+	# flood water on the land (a tsunami): deep enough to swim in from about half a metre
+	if flood:
+		var fd := flood.depth_at(p)
+		if fd > 0.25:
+			return radius + terrain.height(u) + fd
 	if not terrain.lakes.is_empty():
 		var ls := terrain.lake_surface(u)
 		if ls > -INF:
@@ -372,16 +389,16 @@ func swim_depth(p: Vector3) -> float:
 
 ## How the water looks on each planet: [shallow, deep, far away / under water fog]
 const WATER_LOOK := {
-	"aquora": [Color("#48dcd2"), Color("#17aac4"), Color("#2cbccc")],   # turquoise water: bright in the shallows, deeper turquoise out at sea
-	"verdis": [Color("#55d8c8"), Color("#1a7cb8"), Color("#3a9ac0")],
+	"aquora": [Color("#4a8a84"), Color("#163448"), Color("#2a4a5e")],   # clear, muted green-blue over the sand of the shallows, deep blue-grey out at sea
+	"verdis": [Color("#5a8c80"), Color("#21485a"), Color("#3a6470")],
 	"mycelia": [Color("#7a8aa8"), Color("#2a2a4a"), Color("#5a5a78")],
-	"glacia": [Color("#9ae2f2"), Color("#2a7cbc"), Color("#8abcd4")],
+	"glacia": [Color("#8ab4bc"), Color("#2a5470"), Color("#7896a4")],
 	"voltara": [Color("#6a7a9a"), Color("#1a2236"), Color("#5a6278")],
 }
 
 
 func water_look() -> Array:
-	return WATER_LOOK.get(pid, [Color("#3fb0b0"), Color("#0a3050"), Color("#3a6a8a")])
+	return WATER_LOOK.get(pid, [Color("#4a8684"), Color("#1a3a50"), Color("#3a5a6a")])
 
 ## Height of the moving sea surface (waves) above the calm sea level at p (0 without a sea)
 func wave_at(p: Vector3) -> float:
@@ -448,7 +465,7 @@ func walk_blocked(p: Vector3) -> bool:
 	if terrain.river_liquid == "lava" and not terrain.rivers.is_empty() and terrain.river_surface(p.normalized()) > -INF:
 		return true
 	if kind == "ocean":
-		return h < water_level - 0.9
+		return h < water_level - 0.9 and terrain.is_sea(p.normalized(), h)
 	if kind == "lava":
 		return h < water_level + 0.25
 	return false
@@ -457,7 +474,7 @@ func walk_blocked(p: Vector3) -> bool:
 ## Distance from the centre of whatever is below p: ground or the sea / ice / lava
 func floor_radius(p: Vector3) -> float:
 	var g := ground_r(p)
-	if water_level > -900.0:
+	if water_level > -900.0 and (str(biome["water"]) != "ocean" or g >= radius + water_level or terrain.is_sea(p.normalized())):
 		return maxf(g, radius + water_level)
 	return g
 
@@ -538,12 +555,54 @@ func _grid_insert(from: int) -> void:
 ## 2.4 m above its base are sampled onto a 0.5 m grid; every filled cell becomes a small round
 ## obstacle (walkers only). Arches stay open underneath, long cliffs are solid along their whole
 ## length, a boulder is as wide as it looks.
+## The part of a prop at body height (0..2.2 m above its base): [centre (planet space), radius],
+## or [] when nothing of it is that low
+func _low_outline(n: Node3D, d: Vector3) -> Array:
+	var base := n.position
+	var pts := PackedVector3Array()
+	var top := 0.0
+	for c in n.find_children("*", "MeshInstance3D", true, false):
+		var mi := c as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var xf := mi.transform
+		var par := mi.get_parent()
+		while par != null and par != self:
+			var p3 := par as Node3D
+			if p3:
+				xf = p3.transform * xf
+			par = par.get_parent()
+		for si in mi.mesh.get_surface_count():
+			var vs: PackedVector3Array = mi.mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+			var stp := maxi(1, vs.size() / 500)
+			for vi in range(0, vs.size(), stp):
+				var w := xf * vs[vi]
+				var hgt := (w - base).dot(d)
+				top = maxf(top, hgt)
+				if hgt < 2.2:
+					pts.append(w)
+	if pts.is_empty():
+		return []
+	var cen := Vector3.ZERO
+	for q in pts:
+		cen += q
+	cen /= pts.size()
+	var r := 0.0
+	for q in pts:
+		var rel := q - cen
+		rel -= d * rel.dot(d)
+		r = maxf(r, rel.length())
+	cen -= d * (cen - base).dot(d)
+	return [cen, r, top]
+
+
 func _footprint(n: Node3D, d: Vector3) -> void:
 	var cell := 0.5
 	var base := n.position
 	var t1 := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
 	var t2 := d.cross(t1)
 	var cells := {}
+	var tops := {}
 	for c in n.find_children("*", "MeshInstance3D", true, false):
 		var mi := c as MeshInstance3D
 		if mi == null or mi.mesh == null:
@@ -577,13 +636,21 @@ func _footprint(n: Node3D, d: Vector3) -> void:
 				var w := xf * q
 				var rel := w - base
 				var hgt := rel.dot(d)
-				if hgt < 0.02 or hgt > 2.4:
+				if hgt < 0.02:
 					continue
-				cells[Vector2i(roundi(rel.dot(t1) / cell), roundi(rel.dot(t2) / cell))] = true
-	for key: Vector2i in cells:
+				var key0 := Vector2i(roundi(rel.dot(t1) / cell), roundi(rel.dot(t2) / cell))
+				tops[key0] = maxf(float(tops.get(key0, 0.0)), hgt)
+				if hgt > 2.4:
+					continue
+				cells[key0] = true
+	# (Dec 16) every cell also knows how high the rock is there: you can climb and stand on
+	# rocks and cliffs (cells with nothing at body height - under an arch - only carry you)
+	var base_r := base.length()
+	for key: Vector2i in tops:
 		var cp := base + (t1 * key.x + t2 * key.y) * cell
 		var cd := cp.normalized()
-		obstacles.append([cd * (radius + terrain.height(cd) + 0.3), cell * 0.75, 1])
+		var top_r := base_r + float(tops[key])
+		obstacles.append([cd * (radius + terrain.height(cd) + 0.3), cell * 0.75, 1 if cells.has(key) else 3, null, top_r])
 
 
 ## Landing is allowed on fairly flat, dry ground (frozen lakes count as ground)
@@ -613,6 +680,11 @@ func _environment() -> void:
 	env.ambient_light_energy = base_ambient
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	# a gentle, natural grade over everything (props and animals have their own colours too)
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 0.86
+	env.adjustment_contrast = 1.04
+	env.tonemap_exposure = 0.95
 	env.glow_enabled = true
 	env.glow_intensity = 0.7
 	env.glow_bloom = 0.08
@@ -634,8 +706,10 @@ func _sun() -> void:
 	# a light shines along its -Z: point it from the sun towards the planet
 	sun.basis = Basis.looking_at(-sun_dir, Vector3.UP if absf(sun_dir.y) < 0.95 else Vector3.RIGHT)
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 40.0 if optimize else 120.0
+	# (Dec 16: one shadow pass, not two: every shadow split draws the scene again - on the small
+	# planets 35 m of shadows is enough)
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if optimize else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 35.0 if optimize else 120.0
 	sun.directional_shadow_blend_splits = false
 	# a smaller shadow map with a light soft filter: sharp enough within 40 m, much cheaper
 	RenderingServer.directional_shadow_atlas_set_size(2048 if optimize else 4096, true)
@@ -757,6 +831,9 @@ func _water() -> void:
 			water.name = "Sea"
 			add_child(water)
 			water.setup(self)
+			flood = FloodSim.new()
+			add_child(flood)
+			flood.setup(self)
 			return
 		"ice":
 			# clear ice with dark blue depth below it
@@ -794,7 +871,7 @@ func _clouds() -> void:
 	sm.rings = 32
 	m.mesh = sm
 	cloud_cover = float(c[1])
-	clouds_mat = ExploreShaders.material("cloud_shell", {"color": c[0], "cover": c[1], "speed": c[2], "sun_dir": sun_dir})
+	clouds_mat = ExploreShaders.material("cloud_shell", {"color": c[0], "cover": c[1], "speed": c[2], "sun_dir": sun_dir, "shell_r": sm.radius})
 	m.material_override = clouds_mat
 	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(m)
@@ -843,15 +920,139 @@ func _find_dir(around: Vector3, dist: float, max_slope := 0.25) -> Vector3:
 	return _dir_near(around, dist)
 
 
+## Umbra spires on an occupied planet: black, jagged towers with glowing red veins and a red
+## light at the top, around the landing place and scattered over the planet
+var spires: Array = []
+func _umbra_spires() -> void:
+	var black := StandardMaterial3D.new()
+	black.albedo_color = Color(0.05, 0.04, 0.06)
+	black.metallic = 0.7
+	black.roughness = 0.35
+	var vein := StandardMaterial3D.new()
+	vein.albedo_color = Color(0.4, 0.02, 0.04)
+	vein.emission_enabled = true
+	vein.emission = Color(1.0, 0.1, 0.15)
+	vein.emission_energy_multiplier = 3.0
+	var r2 := RandomNumberGenerator.new()
+	r2.seed = hash(pid + "umbra")
+	for i in 14:
+		var d := _find_dir(landing_dir, 30.0 + i * 26.0 + r2.randf() * 20.0, 0.3)
+		var n := Node3D.new()
+		add_child(n)
+		_stand(n, d, -0.3)
+		var hgt := r2.randf_range(9.0, 22.0)
+		# a twisted, jagged tower of black shards
+		for k in 5:
+			var seg := MeshInstance3D.new()
+			var w := (1.0 - k / 6.0) * r2.randf_range(1.1, 1.6)
+			seg.mesh = WorldProps.cyl(w * 0.5, w, hgt / 5.0, 5)
+			seg.material_override = black
+			seg.position = Vector3(r2.randf_range(-0.2, 0.2) * k, hgt / 5.0 * (k + 0.5), 0)
+			seg.rotation = Vector3(r2.randf_range(-0.12, 0.12), r2.randf() * TAU, r2.randf_range(-0.12, 0.12))
+			n.add_child(seg)
+			var vn := MeshInstance3D.new()
+			vn.mesh = WorldProps.cyl(w * 0.53, w * 1.03, hgt / 5.0 * 0.12, 5)
+			vn.material_override = vein
+			vn.position = seg.position + Vector3(0, hgt / 10.0 - 0.1, 0)
+			vn.rotation = seg.rotation
+			n.add_child(vn)
+		var top := OmniLight3D.new()
+		top.light_color = Color(1.0, 0.12, 0.15)
+		top.light_energy = 2.5
+		top.omni_range = 14.0
+		top.position = Vector3(0, hgt + 0.5, 0)
+		n.add_child(top)
+		obstacles.append([n.position, 1.6])
+		spires.append(n)
+
+
+## The shard mine (if it was built): it stands where the player set it up. There are no fixed
+## building sites any more - the player chooses the place (M), and the place decides how well
+## the mine survives the planet's danger (mine_safety).
 func _sites() -> void:
-	for i in SITE_COUNT:
-		var d := _find_dir(landing_dir, 25.0 + i * 22.0, 0.18)
-		var s := BuildSite.new()
-		add_child(s)
-		var p := _stand(s, d, 0.1)
-		s.setup(pid, i, pl["accent"])
-		sites.append(s)
-		obstacles.append([p, 2.4])
+	var mp := Game.mine_pos(pid)
+	if mp != Vector3.ZERO:
+		place_mine_site(mp)
+
+
+func place_mine_site(p: Vector3) -> BuildSite:
+	var s := BuildSite.new()
+	add_child(s)
+	# (on the surface you walk on - also on snow, ice and frozen lakes)
+	var d := p.normalized()
+	s.basis = SphereTerrain.surface_basis(d, rng.randf() * TAU)
+	var gp := d * (floor_radius(d * radius) - 0.1)
+	s.position = gp
+	s.setup(pid, 0, pl["accent"])
+	sites.append(s)
+	obstacles.append([gp, 2.4])
+	return s
+
+
+func remove_mine_site() -> void:
+	for s: BuildSite in sites:
+		for i in range(obstacles.size() - 1, -1, -1):
+			var o: Array = obstacles[i]
+			var op: Vector3 = o[0]
+			if op.distance_to(s.position) < 0.5:
+				obstacles.remove_at(i)
+		s.queue_free()
+	sites.clear()
+
+
+## How well a spot shields a shard mine from this planet's danger: 0 (it will be wrecked
+## often) .. 1 (never). The player is not told - they find out by experience:
+##  Pebble   meteors come in low and flat: deep in a crater the walls catch them
+##  Glacia   blizzards sweep the open snow: a deep hollow is out of the wind
+##  Mycelia  spore clouds pool in the low places: high ground stays clear
+##  Aquora   tsunamis flood the low land: high above the sea is safe
+##  Verdis   the jungle overgrows everything near trees: open ground is safe
+##  Ferrum   ember storms: big rocks close by (or a deep hollow) catch the embers
+##  Voltara  lightning strikes high points: a hollow is safe
+##  Solara   blazing heat: shade from big rocks or a deep crater
+func mine_safety(p: Vector3) -> float:
+	var u := p.normalized()
+	var h := terrain.height(u)
+	var bs := SphereTerrain.surface_basis(u, 0.0)
+	var ring_max := -INF
+	var ring_avg := 0.0
+	for dist: float in [10.0, 20.0, 30.0]:
+		var sum := 0.0
+		for i in 8:
+			var a := i * TAU / 8.0
+			var q := (u * radius + (bs.x * cos(a) + bs.z * sin(a)) * dist).normalized()
+			sum += terrain.height(q)
+		ring_max = maxf(ring_max, sum / 8.0)
+		ring_avg += sum / 24.0
+	var depth := ring_max - h          # > 0: lies in a crater / hollow
+	var rise := h - ring_avg           # > 0: stands on a hill
+	var cover := 0                     # big rocks and trees close by
+	for o: Array in obstacles:
+		var op: Vector3 = o[0]
+		if float(o[1]) > 0.8 and op.distance_to(p) < 14.0 and op.distance_to(p) > 2.6:
+			cover += 1
+	var safe := 0.0
+	match pid:
+		"pebble":
+			safe = smoothstep(1.5, 6.0, depth)
+		"glacia", "voltara":
+			safe = smoothstep(0.5, 4.0, depth)
+		"mycelia":
+			safe = smoothstep(0.5, 4.0, rise)
+		"aquora":
+			safe = smoothstep(1.5, 8.0, h - water_level)
+		"verdis":
+			safe = clampf(1.0 - cover / 3.0, 0.0, 1.0)
+		"ferrum":
+			safe = maxf(clampf(cover / 3.0, 0.0, 1.0), smoothstep(2.0, 8.0, depth) * 0.8)
+		"solara":
+			safe = maxf(clampf(cover / 3.0, 0.0, 1.0), smoothstep(3.0, 8.0, depth))
+		_:
+			safe = 0.5
+	last_safety_info = "depth %.1f m, rise %.1f m, above sea %.1f m, cover %d -> safety %.2f" % [depth, rise, h - water_level, cover, safe]
+	return safe
+
+var last_safety_info := ""
 
 
 func _objects() -> void:
@@ -939,14 +1140,14 @@ func _props_entry(entry: Array) -> void:
 					# rainforest giants: much taller than the same trees elsewhere
 					var ps2 := prop_scale(kind) * float(RAIN_TALL.get(kind, 1.0)) * rng.randf_range(0.85, 1.25)
 					var xf := Transform3D(SphereTerrain.surface_basis(d, rng.randf() * TAU).scaled(Vector3.ONE * ps2), ground_point(d, -0.08))
-					_inst_add(tmpl, xf, (120.0 if big else (40.0 if small else 60.0)), big)
+					_inst_add(tmpl, xf, (95.0 if big else (30.0 if small else 46.0)), big)   # (shorter view ranges: 6.6 M triangles in the forest)
 					# solid parts are as wide as the real trunk (no invisible walls); shrubs, vines
 					# and bulbs are soft: you walk through them
 					if big or kind == "tree_fern":
 						var tr_r := float(tmpl.get_meta("trunk_r", 0.0))
 						obstacles.append([gp + d * 0.5 * ps2, maxf((tr_r + 0.2) * ps2, 0.3)])
 					elif kind == "mossy_rock":
-						obstacles.append([gp, _template_radius(tmpl) * ps2 * 0.9])
+						obstacles.append([gp, _template_radius(tmpl) * ps2 * 0.9, 0, null, gp.length() + _template_top(tmpl) * ps2 * 0.9])
 					elif kind == "thorn_bush":
 						obstacles.append([gp, 0.3 * ps2])
 					if feed_points.size() < 900 and not big:
@@ -977,23 +1178,23 @@ func _props_entry(entry: Array) -> void:
 				obstacles.append([gp + d * 3.0 * ps, 3.0 * ps, 2])
 			elif solid:
 				# rocks and crystals: one round obstacle as wide as the rock really is
-				var box := AABB()
-				var first := true
-				for c in n.find_children("*", "MeshInstance3D", true, false):
-					var mi := c as MeshInstance3D
-					if mi and mi.mesh:
-						var bb := mi.transform * mi.get_aabb()
-						box = bb if first else box.merge(bb)
-						first = false
-				var rr := 0.6 * ps
-				var cpos := gp
-				if not first:
-					rr = maxf(box.size.x, box.size.z) * 0.5 * ps * 0.85
-					var cw := n.transform * box.get_center()
-					cpos = cw.normalized() * (radius + terrain.height(cw.normalized()) + 0.2)
-				obstacles.append([cpos, maxf(rr, 0.08)])
+				# (measured at body height: an overhanging rock blocks where its foot is, not
+				# where its widest part hangs above; a rock that only hangs high up blocks nothing)
+				var lo := _low_outline(n, d)
+				if not lo.is_empty() and float(lo[1]) > 2.5:
+					# a big rock, cave or overhang: its real outline in small cells (one circle
+					# round it was an invisible wall many metres in front of it)
+					_footprint(n, d)
+				elif not lo.is_empty():
+					var cw: Vector3 = lo[0]
+					var cpos := cw.normalized() * (radius + terrain.height(cw.normalized()) + 0.2)
+					# (with its top: you can step or jump up and stand on the rock)
+					obstacles.append([cpos, maxf(float(lo[1]) * 0.92, 0.08), 0, null, n.position.length() + float(lo[2])])
 			elif big:
-				obstacles.append([gp + d * 3.0 * ps, maxf(3.0 * ps, (float(n.get_meta("trunk_r", 0.0)) + 0.6) * ps)])
+				# big trees: solid only as wide as the real trunk (it was a circle of 3 x the
+				# tree's scale - an invisible wall up to 13 m round a palm or mangrove)
+				var tr := float(n.get_meta("trunk_r", 0.0))
+				obstacles.append([gp + d * 0.5 * ps, maxf((tr + 0.2) * ps, 0.3) if tr > 0.0 else 0.6 * ps])
 			elif not small:
 				obstacles.append([gp, 0.6 * ps])
 			if n.has_meta("anim"):
@@ -1044,6 +1245,7 @@ func _prop_template(kind: String) -> Node3D:
 			n.free()
 			return null
 		CMesh.merge_deep(n)
+		n.set_meta("kind", kind)
 		pool.append(n)
 		_variants[vkey] = pool
 		return n
@@ -1061,12 +1263,45 @@ func _template_radius(tmpl: Node3D) -> float:
 	return r
 
 
+## How high a template is above its base (for standing on it)
+func _template_top(tmpl: Node3D) -> float:
+	var t := 0.3
+	for e: Array in _template_parts(tmpl):
+		var mi: MeshInstance3D = e[0]
+		var xf: Transform3D = e[1]
+		var bb := xf * mi.get_aabb()
+		t = maxf(t, bb.end.y)
+	return t
+
+
+## The highest rock / cliff top under p that someone whose feet are at radius `feet` can
+## stand on (stepped up to, or come down onto from above); -INF when none
+func top_under(p: Vector3, feet: float, step_up: float) -> float:
+	var u := p.normalized()
+	var best := -INF
+	for o: Array in obstacles_near(p):
+		if o.size() < 5:
+			continue
+		var top := float(o[4])
+		if top > feet + step_up or top <= best:
+			continue
+		var c: Vector3 = o[0]
+		var dd := p - c
+		dd -= u * dd.dot(u)
+		if dd.length() <= float(o[1]):
+			best = top
+	return best
+
+
 # ================================================================== instanced plants
 ## Many copies of the same plant shape are drawn with one MultiMesh per area (40 m cells) and
 ## per mesh: a whole dense forest costs a few hundred draw calls instead of thousands of nodes.
 const INST_CELL := 30.0
 const RAIN_TALL := {"jungle_tree_hd": 2.1, "palm_tree": 1.6, "tree_fern": 1.5, "jungle_shrub": 1.3}
-const LOD_NEAR := 32.0          # instanced plants: full detail up to here, a light version beyond
+## (the planets are small now: at eye height the horizon is only 20-40 m away, and hills hide
+## the rest - things further than this would be drawn behind the curve of the ground)
+const VIEW_K := 0.6
+const LOD_NEAR := 14.0          # instanced plants: full detail up to here, a light version beyond (the rainforest drew 7-10 M triangles)
 ## The world's detail (1 = full): lowered by the ExploreScreen when even a lower render
 ## resolution doesn't keep the game smooth (ground detail and animals are then drawn less far)
 var detail_k := 1.0
@@ -1105,7 +1340,7 @@ func _inst_add(tmpl: Node3D, xf: Transform3D, view: float, shadow: bool) -> void
 		var lx: Transform3D = e[1]
 		var mk := "%d|%d" % [mi.mesh.get_instance_id(), mi.material_override.get_instance_id() if mi.material_override else 0]
 		if not cell.has(mk):
-			cell[mk] = {"mesh": mi.mesh, "mat": mi.material_override, "shadow": shadow, "range": view, "xf": [], "node": null}
+			cell[mk] = {"mesh": mi.mesh, "mat": mi.material_override, "shadow": shadow, "range": view, "xf": [], "node": null, "kind": str(tmpl.get_meta("kind", tmpl.name))}
 		var ent: Dictionary = cell[mk]
 		var lst: Array = ent["xf"]
 		lst.append(xf * lx)
@@ -1131,7 +1366,7 @@ func _inst_build(key: Vector3i) -> void:
 		for i in lst.size():
 			var t3: Transform3D = lst[i]
 			mm.set_instance_transform(i, Transform3D(t3.basis, t3.origin - centre))
-		var far_range := float(ent["range"]) + INST_CELL * 0.7
+		var far_range := float(ent["range"]) * VIEW_K + INST_CELL * 0.7
 		var lod := far_range > LOD_NEAR * 1.6
 		var holder := Node3D.new()
 		holder.position = centre
@@ -1141,22 +1376,23 @@ func _inst_build(key: Vector3i) -> void:
 			if level == 0:
 				mmi.multimesh = mm
 			else:
-				# far away: the light version (a third of the leaves, a bit bigger), no shadow
+				# far away: the light version (a fifth of the leaves, bigger), no shadow
 				var mm2 := MultiMesh.new()
 				mm2.transform_format = MultiMesh.TRANSFORM_3D
-				mm2.mesh = _lod_mesh(ent["mesh"])
+				mm2.mesh = _lod_mesh(ent["mesh"], ent["mat"])
 				mm2.instance_count = mm.instance_count
 				for i2 in mm.instance_count:
 					mm2.set_instance_transform(i2, mm.get_instance_transform(i2))
 				mmi.multimesh = mm2
 			mmi.material_override = ent["mat"]
+			mmi.set_meta("kind", ent.get("kind", "?"))
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(ent["shadow"]) and level == 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			if lod and level == 0:
 				mmi.visibility_range_end = LOD_NEAR + INST_CELL * 0.6
 			else:
 				mmi.visibility_range_end = far_range
 				mmi.visibility_range_end_margin = 10.0
-				mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+				mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED  # (Dec 16: fading drew it see-through - a separate shader the driver compiled mid-game, a freeze)
 			if lod and level == 1:
 				mmi.visibility_range_begin = LOD_NEAR + INST_CELL * 0.6
 			holder.add_child(mmi)
@@ -1169,7 +1405,7 @@ func _inst_build(key: Vector3i) -> void:
 var _lod_cache := {}
 
 
-func _lod_mesh(src: Mesh) -> Mesh:
+func _lod_mesh(src: Mesh, over: Material = null) -> Mesh:
 	var id := src.get_instance_id()
 	if _lod_cache.has(id):
 		return _lod_cache[id]
@@ -1182,22 +1418,37 @@ func _lod_mesh(src: Mesh) -> Mesh:
 			var arr := am.surface_get_arrays(si)
 			var mat := am.surface_get_material(si)
 			var idx: Variant = arr[Mesh.ARRAY_INDEX]
-			var cards := mat is ShaderMaterial and idx is PackedInt32Array and (idx as PackedInt32Array).size() % 6 == 0 and (idx as PackedInt32Array).size() >= 60
+			# (the leaf material usually sits on the instance, not on the mesh surface: before,
+			# the light version was never made and far trees had all their leaves)
+			var leaf_sh := ExploreShaders.shader("foliage")
+			var leafy := (mat is ShaderMaterial and (mat as ShaderMaterial).shader == leaf_sh) or (mat == null and over is ShaderMaterial and (over as ShaderMaterial).shader == leaf_sh)
+			# (plain two-sided or see-through materials are leaves and fronds too; bark is one-sided)
+			if mat is BaseMaterial3D and ((mat as BaseMaterial3D).cull_mode == BaseMaterial3D.CULL_DISABLED or (mat as BaseMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED):
+				leafy = true
+			var cards := (mat is ShaderMaterial or over is ShaderMaterial) and (leafy or mat is ShaderMaterial) and idx is PackedInt32Array and (idx as PackedInt32Array).size() % 6 == 0 and (idx as PackedInt32Array).size() >= 60
 			if cards:
 				var ip: PackedInt32Array = idx
 				var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 				var keep := PackedInt32Array()
-				for q in range(0, ip.size(), 18):
+				for q in range(0, ip.size(), 30):
 					var corner := [ip[q], ip[q + 1], ip[q + 2], ip[q + 5]]
 					var c := Vector3.ZERO
 					for v in corner:
 						c += verts[int(v)]
 					c /= 4.0
 					for v2 in corner:
-						verts[int(v2)] = c + (verts[int(v2)] - c) * 1.5
+						verts[int(v2)] = c + (verts[int(v2)] - c) * 1.75
 					keep.append_array(ip.slice(q, q + 6))
 				arr[Mesh.ARRAY_VERTEX] = verts
 				arr[Mesh.ARRAY_INDEX] = keep
+				any = true
+			elif leafy and idx is PackedInt32Array and (idx as PackedInt32Array).size() >= 900:
+				# leaves that are not flat cards (blobs, fronds): far away every second triangle
+				var ip2: PackedInt32Array = idx
+				var keep2 := PackedInt32Array()
+				for q2 in range(0, ip2.size() - 2, 6):
+					keep2.append_array(ip2.slice(q2, q2 + 3))
+				arr[Mesh.ARRAY_INDEX] = keep2
 				any = true
 			nm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 			nm.surface_set_material(nm.get_surface_count() - 1, mat)
@@ -1240,7 +1491,7 @@ func prop_scale(kind: String) -> float:
 	if kind in ["lake_log", "driftwood", "bank_rock", "mossy_rock"]:
 		return 1.0                                  # (built in metres)
 	if kind in ["cliff", "cave", "rock_arch", "ice_arch", "glacier", "basalt", "metal_spire", "rock_spire", "light_pillar", "geyser", "floater_rock"]:
-		return SphereTerrain.FEATURE_SCALE          # landforms grow with the landscape
+		return SphereTerrain.FEATURE_SCALE * 0.7    # landforms grow with the landscape (smaller planets: smaller)
 	if kind == "savanna_rock":
 		return 0.45
 	if kind in ["boulder", "snow_rock", "beach_rock", "jungle_rock", "dark_rock", "glass_rock", "debris", "ore_deposit", "mineral", "reef_rock"]:
@@ -1248,6 +1499,213 @@ func prop_scale(kind: String) -> float:
 	if kind in ["ice_spike", "crystal_field", "glow_ice", "sun_crystal", "charged_crystal"]:
 		return 0.3
 	return PLANT_SCALE
+
+
+# ================================================================== floating rocks
+## Big rocks hovering a few metres above the ground on some planets - high enough to fly the
+## capsule underneath, and solid: the capsule bumps into them, shells burst on them (the heavy
+## shell knocks one down: it falls and smashes a crater). [count, rock colour, glow colour or
+## transparent, crystals on top]
+const FLOATERS := {
+	"pebble": [16, Color("#857a70"), Color(0, 0, 0, 0)],
+	"glacia": [12, Color("#a9c8e0"), Color("#6fe3ff")],
+	"voltara": [14, Color("#3a3648"), Color("#7af0ff")],
+	"solara": [12, Color("#d8c8a0"), Color("#ffd040")],
+	"mycelia": [8, Color("#5a4a58"), Color("#ff7ae8")],
+}
+const FLOATERS_ON := false
+var floaters: Array = []        # {holder, rock, h, r, ob (its obstacle entry)}
+
+
+func _floaters() -> void:
+	# (Dec 2026: off - they were there to fly the capsule under, and the capsule no longer flies;
+	# rocks hanging in the air broke the natural look of the planets)
+	if not FLOATERS_ON or not FLOATERS.has(pid):
+		return
+	var cfg: Array = FLOATERS[pid]
+	var fr := RandomNumberGenerator.new()
+	fr.seed = hash(pid + "floaters")
+	var glow_c: Color = cfg[2]
+	var made := 0
+	var tries := 0
+	while made < int(cfg[0]) and tries < 600:
+		tries += 1
+		# half of them within reach of the landing place, the rest anywhere
+		var d: Vector3
+		if made < int(cfg[0]) / 2:
+			var f := landing_dir.normalized()
+			var b := SphereTerrain.surface_basis(f, fr.randf() * TAU)
+			d = f.rotated(b.x, fr.randf_range(35.0, 220.0) / radius).normalized()
+		else:
+			d = Vector3(fr.randfn(), fr.randfn(), fr.randfn()).normalized()
+		if not terrain.is_dry(d) or terrain.slope(d) > 0.5:
+			continue
+		var s := fr.randf_range(1.8, 4.2)
+		var h := s + fr.randf_range(6.5, 11.0)          # (at least 6.5 m clear underneath)
+		var gp := ground_point(d)
+		var holder := Node3D.new()
+		add_child(holder)
+		_stand(holder, d, 0.0)
+		var rk := WorldProps.rock(fr, Color(cfg[1]), s)
+		rk.position.y = h
+		holder.add_child(rk)
+		if glow_c.a > 0.0:
+			# glowing crystals growing out of the top and the bottom
+			var cm := WorldProps.std(glow_c.lerp(Color.WHITE, 0.3), 0.15, 0.2, glow_c, 2.2)
+			for k in fr.randi_range(3, 6):
+				var c := MeshInstance3D.new()
+				c.mesh = CMesh.crystal(s * fr.randf_range(0.5, 1.0), s * 0.12, 5)
+				c.material_override = cm
+				var up := 1.0 if k % 2 == 0 else -1.0
+				c.position = Vector3(fr.randf_range(-0.4, 0.4) * s, up * s * 0.45, fr.randf_range(-0.4, 0.4) * s)
+				c.rotation = Vector3(0.0 if up > 0.0 else PI, fr.randf() * TAU, fr.randf_range(-0.4, 0.4))
+				rk.add_child(c)
+		WorldProps.anim(holder, {"type": "float", "node": rk, "speed": fr.randf_range(0.15, 0.4), "base": h})
+		animated.append(holder)
+		holder.set_meta("floating", true)
+		var ob: Array = [gp + d * h, s * 1.15, 0, holder]
+		obstacles.append(ob)
+		floaters.append({"holder": holder, "rock": rk, "h": h, "r": s, "ob": ob})
+		made += 1
+
+
+## A shell hit a floating rock: it bursts on the rock. The heavy shell knocks the rock out of
+## the air - it drops, smashes a crater and stays there as a boulder.
+func floater_hit(holder: Node3D, at: Vector3, heavy: bool) -> void:
+	var fl: Dictionary = {}
+	for e: Dictionary in floaters:
+		if e["holder"] == holder:
+			fl = e
+	if fl.is_empty():
+		return
+	var u := holder.position.normalized()
+	Effects.impact(self, at, (at - (holder.position + u * float(fl["h"]))).normalized(), 1.0, Color("#857a70"))
+	play_sfx("thud", 0.9)
+	if not heavy or bool(fl.get("falling", false)):
+		return
+	fl["falling"] = true
+	animated.erase(holder)
+	var rk: Node3D = fl["rock"]
+	var s := float(fl["r"])
+	var tw := rk.create_tween()
+	tw.tween_property(rk, "position:y", s * 0.25, 1.3).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	tw.tween_callback(func():
+		var gp := holder.position
+		blast(gp, 2.5)
+		Effects.impact(self, gp + u * 0.5, u, 2.0, terrain.zone_colors(u)[2])
+		make_noise(gp, 8.0)
+		play_sfx("crash", 1.0)
+		# it now lies on the ground: a boulder you walk / fly around
+		var nd := holder.position.normalized()
+		holder.position = nd * (radius + terrain.height(nd))
+		var ob: Array = fl["ob"]
+		obstacles.erase(ob)
+		ob[0] = holder.position + nd * s * 0.4
+		ob[1] = s * 0.9
+		obstacles.append(ob)
+		_rebuild_obstacle_grid())
+
+
+# ================================================================== tsunamis
+## A severe storm over the sea can send a tsunami: the swell offshore builds up for a while, the
+## sea draws back from the beaches, then a big wave comes in from far out and floods the low
+## land. The capsule's heavy shell (H) can start one too (Cannon).
+var storm_t := 0.0
+var tsunami_cool := 60.0
+var tsunami_warn := -1.0        # seconds until the storm's tsunami starts (-1 = none coming)
+var tsunami_origin := Vector3.ZERO
+var tsunami_amp := 0.0
+var swell_boost := 0.0
+var flood_t := 0.0
+
+
+func _tsunami_watch(delta: float) -> void:
+	tsunami_cool -= delta
+	var severe := weather != null and float(weather.waves) >= 0.85 and float(weather.dark) >= 0.6
+	storm_t = storm_t + delta if severe else 0.0
+	if tsunami_warn < 0.0 and severe and storm_t > 25.0 and tsunami_cool <= 0.0 and randf() < delta / 20.0:
+		storm_tsunami()
+	if tsunami_warn >= 0.0:
+		tsunami_warn -= delta
+		swell_boost = minf(swell_boost + delta * 0.08, 0.9)
+		if tsunami_warn < 0.0:
+			# (Dec 2026) a slow, towering wall of water: you see it coming from far away
+			water.add_tsunami(tsunami_origin, tsunami_amp, MEGA_SPEED, MEGA_WIDTH)
+			make_noise(player_pos(), 6.0)
+			notice.emit("TSUNAMI! A wall of water is rising on the horizon - run to the highest ground you can find!")
+	else:
+		swell_boost = maxf(swell_boost - delta * 0.03, 0.0)
+
+
+## The storm's tsunami: it starts far out at sea (deep water 200-300 m away) and runs towards
+## the player's coast. delay: seconds of warning (the swell builds up first).
+## (Dec 2026: like the wave in Interstellar - slow, very high, frightening) height at the start,
+## speed (m/s) and width of the wave front
+## (Dec 16: smaller and faster - a steep 8 m wave that comes in quickly, after the sea has
+## drawn back from the beach)
+const MEGA_AMP := 8.0
+const MEGA_SPEED := 8.5
+const MEGA_WIDTH := 8.0
+
+
+func storm_tsunami(delay := 25.0, amp := -1.0) -> bool:
+	var pp := player_pos()
+	if pp.length() < 1.0:
+		return false
+	var u := pp.normalized()
+	var best := Vector3.ZERO
+	var best_d := 6.0
+	var b := SphereTerrain.surface_basis(u, 0.0)
+	for k in 32:
+		var a := TAU * k / 32.0
+		var dist := 220.0 + 80.0 * float(k % 3) / 2.0
+		var d := u.rotated((b.x * cos(a) + b.z * sin(a)).cross(u).normalized(), -dist / radius)
+		var dep := terrain.sea_depth(d)
+		if dep > best_d:
+			best_d = dep
+			best = d
+	if best == Vector3.ZERO:
+		return false
+	tsunami_origin = best * water_radius()
+	tsunami_amp = amp if amp > 0.0 else randf_range(MEGA_AMP * 0.9, MEGA_AMP * 1.1)
+	tsunami_warn = delay
+	tsunami_cool = 150.0
+	notice.emit("The storm is building huge waves far out at sea... the water is drawing back from the beach.")
+	return true
+
+
+## A shell exploded in the sea at p (depth: sea depth there): it sends out a tsunami at once -
+## the heavy shell a huge one that floods a whole low island, a normal shell a smaller one (a
+## new normal-shell tsunami at most every 5 s). Very shallow water: only the ring wave.
+var _shot_tsu_t := -100.0
+func blast_tsunami(p: Vector3, depth: float, heavy := true) -> bool:
+	if water == null or depth < 1.5:
+		return false
+	if not heavy and t - _shot_tsu_t < 5.0:
+		return false
+	_shot_tsu_t = t
+	var amp := clampf(3.0 + depth * 0.12, 3.6, 5.0) if heavy else clampf(1.6 + depth * 0.08, 2.0, 3.0)
+	water.add_tsunami(p, amp, 11.0, 12.0 if heavy else 10.0)
+	make_noise(p, 6.0)
+	notice.emit("The blast has set off a TSUNAMI - it will flood the nearby land!" if heavy else "The shell has set off a tsunami - it is running to the coast!")
+	return true
+
+
+## The flood's current carries loose things away (and moves on the animals in Wildlife)
+func _flood_push(delta: float) -> void:
+	flood_t -= delta
+	if flood_t > 0.0 or not flood.busy():
+		return
+	flood_t = 0.15
+	for o in objects:
+		var n := o as Node3D
+		if n == null or not is_instance_valid(n) or not n.visible:
+			continue
+		var fd := flood.depth_at(n.position)
+		if fd > 0.12:
+			var fl := flood.flow_at(n.position)
+			if fl.length() > 0.4:
+				n.position = ground_point(n.position + fl * 0.15 * 0.6)
 
 
 ## The capsule's cannon hit the ground at p: a real crater is blasted out (on a steep rock
@@ -1262,22 +1720,21 @@ func blast(p: Vector3, power: float) -> Array:
 	var depth := r * (0.5 if sl < 0.45 else 0.95)
 	var c := terrain.add_crater(d, r, depth)
 	make_noise(p, 3.0)
-	if terrain.deform.size() > MAX_CRATERS:
-		# the oldest crater fills in (keeps the ground fast to compute)
-		terrain.deform.pop_front()
-		terrain._crater_t1.pop_front()
-		terrain._crater_t2.pop_front()
-	terrain_lod.refresh(d, r * 1.8)
+	# (no crater is ever dropped: that would make the ground grow back. They are found through
+	# a grid, so many craters stay cheap.)
+	terrain_lod.refresh(d, r * 1.4)
 	if ground_layer:
-		ground_layer.refresh(d, r * 1.8)
+		ground_layer.refresh(d, r * 1.6)
 	if water:
 		water.refresh_depth()
+	if flood:
+		flood.ground_changed(p, r * 1.4)
 	# destroyed plants / rocks, the rest settles on the new ground
 	if not _inst.is_empty():
 		_inst_remove(p, r * 1.15)
 	for n in get_tree().get_nodes_in_group("prop"):
 		var n3 := n as Node3D
-		if n3 == null:
+		if n3 == null or n3.has_meta("floating"):
 			continue
 		var pd := n3.position.distance_to(p)
 		if pd < r * 1.15:
@@ -1295,7 +1752,6 @@ func blast(p: Vector3, power: float) -> Array:
 	return c
 
 
-const MAX_CRATERS := 80
 
 
 ## The prop colours of the zone at d (Biomes "palettes")
@@ -1338,9 +1794,9 @@ func _water_dir(place: String) -> Vector3:
 func _limit_distance(n: Node, dist: float) -> void:
 	var gi := n as GeometryInstance3D
 	if gi:
-		gi.visibility_range_end = dist
+		gi.visibility_range_end = dist * VIEW_K
 		gi.visibility_range_end_margin = 10.0
-		gi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF     # fades out, no popping
+		gi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED  # (Dec 16: fading drew it see-through - a separate shader the driver compiled mid-game, a freeze)   
 		if dist <= 80.0:
 			gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF          # small things: no shadow
 	for c in n.get_children():
@@ -1352,9 +1808,9 @@ func _limit_distance(n: Node, dist: float) -> void:
 ## needs (water, shore, height, slope, plants, colour zone). Only groups near the player
 ## exist as nodes - they appear when you come within SPAWN_DIST and are removed beyond
 ## DESPAWN_DIST (except an animal you are holding).
-const SPAWN_DIST := 70.0
-const DESPAWN_DIST := 85.0
-const MAX_ALIVE := 190             # never more animals at once than this (performance)
+const SPAWN_DIST := 46.0
+const DESPAWN_DIST := 56.0
+const MAX_ALIVE := 75             # never more animals at once than this (performance)
 ## The last loud noise: [position, time, loudness 0.3 .. 3] - animals react to it
 var last_noise: Array = []
 
@@ -1394,6 +1850,13 @@ func _suits(sp: Dictionary, d: Vector3) -> float:
 	if sp.has("home_region"):
 		# (rainforest animals: only in the rainforest, and many of them there)
 		w *= 5.0 if terrain.rain_k(d) > 0.5 else 0.0
+	if bool(sp.get("near_water", false)):
+		# (capybaras: low grassy shores of the sea and the lakes)
+		var hw := terrain.height(d)
+		var by_water := water_level > -900.0 and hw < water_level + 2.2
+		if not by_water and not terrain.lakes.is_empty():
+			by_water = terrain.water_edge(d) < 4.0
+		w *= 4.0 if by_water else 0.1
 	if sp.has("home_zones"):
 		# (savanna animals: only in the savanna)
 		var hz: Array = sp["home_zones"]
@@ -1403,7 +1866,10 @@ func _suits(sp: Dictionary, d: Vector3) -> float:
 
 func _add_group(id: String, sp: Dictionary, d: Vector3) -> void:
 	var n := 1
-	if sp.has("swarm"):
+	if sp.has("swarm_min"):
+		# groups of very different sizes (and animals on their own)
+		n = int(round(lerpf(float(sp["swarm_min"]), float(sp["swarm"]), pow(rng.randf(), 1.3))))
+	elif sp.has("swarm"):
 		n = int(sp["swarm"])
 	elif bool(sp.get("predator", false)) or str(sp.get("genes", {}).get("loc", "")) == "sessile":
 		n = 1
@@ -1465,6 +1931,20 @@ func _wildlife() -> void:
 				_add_group(str(rm[0]), rsp, rd)
 				made += 1
 			await _breathe()
+	# 1c. capybaras everywhere along the shores (many groups and some loners)
+	if list.any(func(e: Array) -> bool: return str(e[0]) == "capybara"):
+		var csp := Biomes.species("capybara")
+		var made_c := 0
+		var ctries := 0
+		while made_c < 24 and ctries < 3000:
+			ctries += 1
+			var cd := _random_dir() if made_c > 10 else _dir_near(landing_dir, rng.randf_range(20.0, 160.0))
+			if cd.angle_to(landing_dir) * radius < 12.0 or _suits(csp, cd) < 2.0 or not _free(ground_point(cd), 1.0):
+				continue
+			_add_group("capybara", csp, cd)
+			made_c += 1
+			if made_c % 6 == 0:
+				await _breathe()
 	# 2. the rest: random places all over the sphere, a species that likes the spot
 	var attempts := 0
 	while population.size() < total and attempts < total * 12:
@@ -1496,6 +1976,25 @@ func _wildlife() -> void:
 	_stream(9999)
 	while not spawn_queue.is_empty():
 		_spawn_work(LOAD_SLICE)
+		await _breathe(true)
+	# every species of the planet built once now, behind the loading screen: the first animal of
+	# a species took 30-45 ms to build (a stutter when it appeared) - all later ones are copies
+	var seen := {}
+	for g2: Dictionary in population:
+		var sid := str(g2["id"])
+		if seen.has(sid):
+			continue
+		seen[sid] = true
+		var spd := Biomes.species(sid)
+		for v in int(spd.get("variants", 1)):
+			if Wildlife._protos.has("%s|%d" % [sid, v]):
+				continue
+			var tw := Wildlife.new()
+			tw.visible = false
+			tw.process_mode = Node.PROCESS_MODE_DISABLED
+			add_child(tw)
+			tw.setup(sid, self, landing_dir * (radius - 50.0), v)
+			tw.queue_free()
 		await _breathe(true)
 
 
@@ -1553,7 +2052,12 @@ func _spawn_work(budget_us: int) -> void:
 			g.erase("building")
 			continue
 		g["k"] = i + 1
+		var ts := Time.get_ticks_usec()
 		_spawn_one(g, i)
+		var us := Time.get_ticks_usec() - ts
+		Prof.add("spawn_animals", ts)
+		if us > 8000:
+			Prof.note("animal %s built in %.0f ms" % [str(g["id"]), us / 1000.0])
 
 
 func _spawn_one(g: Dictionary, i: int) -> void:
@@ -1687,7 +2191,7 @@ func _update_sun(delta: float) -> void:
 		if clouds_mat:
 			clouds_mat.set_shader_parameter("cover", cloud_cover - weather.dark * 0.3)
 		if water:
-			water.set_param("wave", weather.waves)
+			water.set_param("wave", weather.waves + swell_boost)
 			water.set_param("chop", weather.chop)
 			water.set_param("rain", weather.rain)
 	# under the sea: blue-green, thick fog, less light the deeper you are
@@ -1710,6 +2214,24 @@ func _update_sun(delta: float) -> void:
 			cur_ambient *= lerpf(0.95, 0.45, dk)
 			# water swallows red light first: sunlight turns blue-green and dims with depth
 			sun.light_color = sun.light_color.lerp(Color(0.35, 0.78, 0.85), clampf(0.45 + dk, 0.0, 0.9))
+	# under the rainforest canopy: dim, green, humid - little sky light reaches the floor, the air
+	# is hazy with moisture (smoothly as you walk in)
+	if terrain.rain_r > 0.0 and v.length() > 1.0 and underwater <= 0.0:
+		var fk := terrain.rain_k(v) * (1.0 - high)
+		if fk > 0.0:
+			cur_ambient *= lerpf(1.0, 0.5, fk)
+			cur_sun *= lerpf(1.0, 0.75, fk)
+			env.ambient_light_color = env.ambient_light_color.lerp(Color(0.42, 0.55, 0.36), fk * 0.6)
+			env.fog_density = lerpf(env.fog_density, maxf(env.fog_density, 0.028), fk)
+			env.fog_light_color = env.fog_light_color.lerp(Color(0.5, 0.6, 0.45) * lerpf(0.15, 1.0, daylight), fk * 0.7)
+	if occupied:
+		# the Umbra's grip: the sun is a dull red disc, everything lies in a murky dark haze
+		cur_sun *= 0.32
+		cur_ambient *= 0.45
+		sun.light_color = sun.light_color.lerp(Color(1.0, 0.35, 0.25), 0.55)
+		env.fog_light_color = env.fog_light_color.lerp(Color(0.22, 0.04, 0.08), 0.75)
+		env.fog_density = maxf(env.fog_density, base_fog * 2.2)
+		env.ambient_light_color = Color(biome["ambient"]).lerp(Color(0.55, 0.2, 0.35), 0.6)
 	if terrain_lod and viewer.length() > 1.0:
 		terrain_lod.update_viewer(viewer)
 	env.ambient_light_energy = cur_ambient
@@ -2108,6 +2630,12 @@ func set_optimize(on: bool) -> void:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("sphere_world", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	t += delta
 	_update_sun(delta)
 	if not platforms.is_empty():
@@ -2133,6 +2661,9 @@ func _process(delta: float) -> void:
 				var c := fmod(t + float(a["phase"]), float(a["period"]))
 				p.emitting = c < 3.0 and (not optimize or n.position.distance_squared_to(viewer) < 90.0 * 90.0)
 				p.gravity = -n.position.normalized() * 3.0
+	if water and flood:
+		_tsunami_watch(delta)
+		_flood_push(delta)
 	if weather and weather.lightning > 0.0:
 		_lightning(delta)
 	elif flash > 0.0:

@@ -43,11 +43,19 @@ var body_mat: ShaderMaterial
 var design := {}
 var seed_used := 0
 var ow := 0.012               # outline width
+var dna_traits: Array = []    # AnimalTraits of the creature's animals (genmod DNA)
+var leg_override := ""        # leg style from the first animal's body plan (one-element creatures)
+var head_s := 0.2             # head size (for the head grafts)
+var role := ""                # "ranged" / "melee" / "" (the weapon, see CreatureGear)
 
 
 ## The public entry: a finished, animated creature
-static func build(elements: Array, seed_value: int, is_umbra := false, tier_value := 0) -> CreatureModel:
+## role: "ranged" / "melee" gives the creature its weapon (CreatureGear), "" only its equipment
+static func build(elements: Array, seed_value: int, is_umbra := false, tier_value := 0, dna: Array = [], role := "") -> CreatureModel:
 	var fo := CreatureForge.new()
+	for s: String in dna:
+		fo.dna_traits.append(AnimalTraits.of(s))
+	fo.role = role
 	return fo._build(elements, seed_value, is_umbra, tier_value)
 
 
@@ -67,9 +75,16 @@ func _build(elements: Array, seed_value: int, is_umbra: bool, tier_value: int) -
 	_torso()
 	_legs()
 	_neck_head()
-	_back()
-	_tail()
+	# one-element genmods: the third animal's back / tail replace the element's own
+	var single_graft := els.size() == 1 and dna_traits.size() >= 3
+	if not (single_graft and str(dna_traits[2]["back"]) != ""):
+		_back()
+	if not (single_graft and (str(dna_traits[2]["tail"]) != "" or str(dna_traits[0]["tail"]) != "")):
+		_tail()
 	_arms()
+	_grafts()
+	# fitted equipment (harness, pauldrons, belt) and the weapon
+	CreatureGear.new().build(self, role)
 	for e: String in els:
 		_infuse(e)
 	if tier >= 1:
@@ -216,6 +231,7 @@ func top(tt: float) -> Vector3:
 func _frame() -> void:
 	var base: Dictionary = _k(dom)["frame"]
 	f = base.duplicate()
+	_plan_frame()
 	var g := 1.0
 	for e: String in els:
 		if e != dom:
@@ -245,7 +261,7 @@ func _frame() -> void:
 	m.skin_mats.append(body_mat)
 	m.body = _node(m, centre)
 	m.body_rest = centre
-	match str(_k(dom)["legs"]):
+	match leg_override if leg_override != "" else str(_k(dom)["legs"]):
 		"flipper4": m.hover = 0.05
 		"talons": m.hover = 0.07
 		"petals": m.hover = 0.06
@@ -279,7 +295,7 @@ func _torso() -> void:
 
 # ================================================================== legs
 func _legs() -> void:
-	var kind := str(_k(dom)["legs"])
+	var kind := leg_override if leg_override != "" else str(_k(dom)["legs"])
 	var hh := float(f["hip_h"])
 	var mat := _role("limb")
 	match kind:
@@ -461,6 +477,7 @@ func _neck_head() -> void:
 	var ndir: Vector3 = Vector3(nk[0]).normalized()
 	var nlen := float(nk[1]) * _v(0.85, 1.15)
 	var hs := float(f["chest"]) * float(nk[2]) * _v(0.9, 1.1)
+	head_s = hs
 	var base := sp(0.97)
 	var end := base + ndir * (nlen + hs * 0.3)
 	if nlen > 0.1:
@@ -1324,6 +1341,345 @@ func _fx(e: String) -> void:
 	p.material_override = Particles.material(col, add)
 	host.add_child(p)
 	m.fx[e] = p
+
+
+# ================================================================== animal grafts (genmod DNA)
+## A genmodded creature is made of three animals of its planet. The first gives the body plan
+## (legs and proportions), the second its head features (horns, ears, mouth, eyes), the third
+## its back and tail. They are built in the animals' own colours, blended with the element's,
+## so you can see both: which animals went in, and which element (shape language, skin,
+## glow and the element's infused features stay). Hybrids keep their element parts and carry
+## smaller grafts of their animals.
+
+## Body plan of the first animal -> leg style of the forge
+const PLAN_LEGS := {"quad": "stout4", "tall": "stout4", "bulky": "stout4", "long": "stout4", "hopper": "stilt2",
+	"swim": "flipper4", "fly": "talons", "crawl": "insect6", "float": "petals", "radial": "roots"}
+
+
+func _plan_frame() -> void:
+	if dna_traits.is_empty() or els.size() > 1:
+		return
+	var plan := str(dna_traits[0]["plan"])
+	leg_override = str(PLAN_LEGS.get(plan, ""))
+	match plan:
+		"tall":
+			f["hip_h"] = maxf(float(f["hip_h"]), 0.85) * 1.12
+			f["tilt"] = clampf(float(f["tilt"]), 8.0, 25.0)
+		"bulky":
+			for k: String in ["chest", "waist", "hip"]:
+				f[k] = float(f[k]) * 1.28
+			f["hip_h"] = clampf(float(f["hip_h"]), 0.45, 0.7)
+			f["tilt"] = clampf(float(f["tilt"]), 0.0, 15.0)
+		"long":
+			f["len"] = float(f["len"]) * 1.35
+			f["hip_h"] = clampf(float(f["hip_h"]) * 0.7, 0.3, 0.5)
+			f["tilt"] = 4.0
+		"quad":
+			f["hip_h"] = clampf(float(f["hip_h"]), 0.5, 0.8)
+			f["tilt"] = clampf(float(f["tilt"]), 0.0, 20.0)
+		"hopper":
+			f["len"] = float(f["len"]) * 0.8
+			f["tilt"] = 28.0
+		"swim":
+			f["len"] = float(f["len"]) * 1.2
+			f["hip_h"] = clampf(float(f["hip_h"]), 0.45, 0.65)
+			f["tilt"] = 4.0
+		"fly":
+			f["tilt"] = 30.0
+		"crawl":
+			f["len"] = float(f["len"]) * 1.3
+			f["hip_h"] = clampf(float(f["hip_h"]) * 0.7, 0.3, 0.55)
+			f["tilt"] = 4.0
+
+
+## Material of a graft: the animal's colour blended with the element's body colour
+func _gmat(t: Dictionary, which := "col", kind := "skin") -> ShaderMaterial:
+	var key := "graft|%s|%s|%s" % [str(t["id"]), which, kind]
+	if not mats.has(key):
+		var ac: Color = t[which]
+		var c := ac.lerp(CreatureLook.pal(dom, "body"), 0.3)
+		if umbra:
+			c = c.lerp(CreatureLook.UMBRA_SKIN, 0.55)
+		var sm := CreatureLook.part(c, c.lightened(0.3), dom, umbra, rng, kind, ow)
+		mats[key] = sm
+		m.skin_mats.append(sm)
+	return mats[key]
+
+
+## Horn / bone material of a graft (crystal and coral horns glow in the animal's accent colour)
+func _gbone(t: Dictionary, style: String) -> Material:
+	if style in ["crystal", "coral", "unicorn", "bulbs"]:
+		return _glow(dom, 1.8, 0.3, 0.0, 0.4, Color(t["acc"]))
+	var key := "gbone|" + str(t["id"])
+	if not mats.has(key):
+		var c := Color("#e6dcc4").lerp(Color(t["col"]), 0.25)
+		var sm := CreatureLook.part(c, c.lightened(0.2), dom, umbra, rng, "skin", ow)
+		mats[key] = sm
+		m.skin_mats.append(sm)
+	return mats[key]
+
+
+## Transform for an ellipsoid lying along the spine (x side, y up, z along the body)
+func _ell_xf(p: Vector3, sx: float, sy: float, sz: float) -> Transform3D:
+	return Transform3D(Basis.looking_at(-sp_dir, sp_up) * Basis.from_scale(Vector3(sx, sy, sz)), L(p))
+
+
+func _grafts() -> void:
+	if dna_traits.is_empty():
+		return
+	var single := els.size() == 1
+	var tb: Dictionary = dna_traits[1 % dna_traits.size()]
+	var tc: Dictionary = dna_traits[2 % dna_traits.size()]
+	# head: horns, ears, mouth and extra eyes of the second animal (hybrids: their first animal)
+	_g_head(tb if single else dna_traits[0])
+	# back and tail of the third animal: they replace the element's own on a one-element
+	# creature (see _back / _tail), hybrids get a smaller graft on the rump
+	if single:
+		if str(tc["back"]) != "":
+			_g_back(tc, 0.12, 0.88, 1.0)
+		if str(tc["tail"]) != "" or str(dna_traits[0]["tail"]) != "":
+			_g_tail(tc if str(tc["tail"]) != "" else dna_traits[0])
+		# glowing stripes of any of its animals
+		for t: Dictionary in dna_traits:
+			if int(t["marks"]) > 0:
+				_g_marks(t)
+				break
+	else:
+		var tr: Dictionary = dna_traits[dna_traits.size() - 1]
+		if str(tr["back"]) != "":
+			_g_back(tr, 0.05, 0.35, 0.6)
+		elif dna_traits.size() > 1 and str(dna_traits[1]["back"]) != "":
+			_g_back(dna_traits[1], 0.05, 0.35, 0.6)
+
+
+func _g_head(t: Dictionary) -> void:
+	if m.head == null:
+		return
+	var hs := head_s
+	var hm := _gmat(t)
+	var bone := _gbone(t, str(t["horns"]))
+	match str(t["horns"]):
+		"antlers", "coral":
+			for sx: float in [-1.0, 1.0]:
+				var b := Vector3(sx * hs * 0.35, hs * 0.55, -hs * 0.1)
+				var tip := b + Vector3(sx * hs * 0.9, hs * 1.6, -hs * 0.6)
+				_mesh(m.head, CMesh.horn(b, tip, hs * 0.11, Vector3(sx * hs * 0.4, 0, hs * 0.3)), bone)
+				for k in 3:
+					var at := b.lerp(tip, 0.3 + k * 0.22)
+					_mesh(m.head, CMesh.horn(at, at + Vector3(sx * hs * 0.15, hs * (0.55 - k * 0.1), hs * (0.35 if k % 2 == 0 else -0.25)), hs * 0.06), bone)
+		"ram":
+			for sx: float in [-1.0, 1.0]:
+				var prev := Vector3(sx * hs * 0.4, hs * 0.5, -hs * 0.1)
+				for k in 6:
+					var a := k * 0.8
+					var nxt := Vector3(sx * (hs * 0.45 + k * hs * 0.07), hs * 0.5 + hs * 0.35 * sin(a), -hs * 0.1 - hs * 0.4 * (1.0 - cos(a)))
+					_mesh(m.head, CMesh.limb(prev, nxt, hs * (0.16 - k * 0.018), hs * (0.15 - k * 0.018), Vector3.ZERO, 0.0, 8), bone)
+					prev = nxt
+		"crystal":
+			for sx: float in [-1.0, 1.0]:
+				for k in 3:
+					_mesh(m.head, CMesh.crystal(hs * (1.1 - k * 0.25), hs * 0.1, 5), bone, CMesh.along(Vector3(sx * hs * (0.3 + k * 0.08), hs * 0.5, -hs * 0.15 * k), Vector3(sx * (0.3 + k * 0.2), 1.0, -0.3)))
+		"unicorn":
+			_mesh(m.head, CMesh.crystal(hs * 1.5, hs * 0.1, 6), bone, CMesh.along(Vector3(0, hs * 0.55, hs * 0.3), Vector3(0, 1.0, 0.6)))
+		"twin":
+			for sx: float in [-1.0, 1.0]:
+				_mesh(m.head, CMesh.horn(Vector3(sx * hs * 0.3, hs * 0.5, -hs * 0.05), Vector3(sx * hs * 0.55, hs * 1.4, -hs * 0.5), hs * 0.09, Vector3(0, 0, hs * 0.3)), bone)
+		"bulbs":
+			for sx: float in [-1.0, 1.0]:
+				var stalk_top := Vector3(sx * hs * 0.3, hs * 1.0, 0)
+				_mesh(m.head, CMesh.limb(Vector3(sx * hs * 0.25, hs * 0.5, 0), stalk_top, hs * 0.06, hs * 0.05), hm)
+				_mesh(m.head, CMesh.ball(hs * 0.14, 10, 8), bone, Transform3D(Basis(), stalk_top))
+	match str(t["ears"]):
+		"pointy", "tufted":
+			for sx: float in [-1.0, 1.0]:
+				var eb := Vector3(sx * hs * 0.5, hs * 0.45, -hs * 0.3)
+				_mesh(m.head, CMesh.horn(eb, eb + Vector3(sx * hs * 0.2, hs * 0.6, -hs * 0.1), hs * 0.16, Vector3.ZERO, 6), hm)
+				if str(t["ears"]) == "tufted":
+					_mesh(m.head, CMesh.horn(eb + Vector3(sx * hs * 0.2, hs * 0.58, -hs * 0.1), eb + Vector3(sx * hs * 0.25, hs * 0.95, -hs * 0.12), hs * 0.04), _gmat(t, "acc"))
+		"round":
+			for sx: float in [-1.0, 1.0]:
+				_mesh(m.head, CMesh.ball(hs * 0.2, 10, 8), hm, Transform3D(Basis.from_scale(Vector3(1.0, 1.0, 0.35)), Vector3(sx * hs * 0.55, hs * 0.5, -hs * 0.25)))
+		"long":
+			for sx: float in [-1.0, 1.0]:
+				_mesh(m.head, CMesh.limb(Vector3(sx * hs * 0.3, hs * 0.5, -hs * 0.2), Vector3(sx * hs * 0.5, hs * 1.6, -hs * 0.7), hs * 0.13, hs * 0.07, Vector3(sx * hs * 0.1, 0, 0), 0.4, 8), hm)
+		"antennae":
+			for sx: float in [-1.0, 1.0]:
+				var at2 := Vector3(sx * hs * 0.6, hs * 1.3, hs * 0.3)
+				_mesh(m.head, CMesh.limb(Vector3(sx * hs * 0.2, hs * 0.5, hs * 0.2), at2, hs * 0.03, hs * 0.02, Vector3(0, 0, hs * 0.3)), hm)
+				_mesh(m.head, CMesh.ball(hs * 0.08, 8, 6), _glow(dom, 2.4, 0.6, 0.0, 0.0, Color(t["acc"])), Transform3D(Basis(), at2))
+		"frill":
+			var tips: Array = []
+			for k in 7:
+				var a := lerpf(-1.3, 1.3, k / 6.0)
+				tips.append(Vector3(sin(a) * hs * 1.1, cos(a) * hs * 0.9 + hs * 0.1, -hs * 0.45))
+			_mesh(m.head, CMesh.membrane(Vector3(0, 0, -hs * 0.3), tips, 0.25), _gmat(t, "acc", "membrane"))
+	match str(t["mouth"]):
+		"beak":
+			_mesh(m.head, CMesh.horn(Vector3(0, -hs * 0.05, hs * 0.55), Vector3(0, -hs * 0.35, hs * 1.6), hs * 0.32, Vector3(0, hs * 0.1, 0), 8), _gmat(t, "acc"))
+		"tusks":
+			for sx: float in [-1.0, 1.0]:
+				_mesh(m.head, CMesh.horn(Vector3(sx * hs * 0.3, -hs * 0.35, hs * 0.6), Vector3(sx * hs * 0.5, hs * 0.2, hs * 1.15), hs * 0.09, Vector3(sx * hs * 0.1, -hs * 0.2, 0)), _gbone(t, "tusks"))
+		"mandibles":
+			for sx: float in [-1.0, 1.0]:
+				_mesh(m.head, CMesh.horn(Vector3(sx * hs * 0.3, -hs * 0.3, hs * 0.6), Vector3(-sx * hs * 0.05, -hs * 0.35, hs * 1.2), hs * 0.1, Vector3(sx * hs * 0.3, 0, 0)), _gbone(t, "mandibles"))
+		"tendrils", "proboscis":
+			var n := 1 if str(t["mouth"]) == "proboscis" else 4
+			for k in n:
+				var off := Vector3((k - (n - 1) * 0.5) * hs * 0.15, -hs * 0.3, hs * 0.6)
+				_mesh(m.head, CMesh.limb(off, off + Vector3(0, -hs * 0.6, hs * 0.5), hs * 0.06, hs * 0.02, Vector3(0, -hs * 0.2, 0)), hm)
+	# extra eyes (many-eyed animals)
+	var extra := clampi(int(t["eyes"]) - 2, 0, 4)
+	for k in extra:
+		var ex := Vector3(((k % 2) * 2 - 1) * hs * (0.2 + 0.12 * (k / 2)), hs * (0.42 + 0.1 * (k / 2)), hs * 0.4)
+		_eye(m.head, ex, Vector3(signf(ex.x) * 0.4, 0.5, 1.0), hs * 0.09, Color(t["acc"]))
+
+
+## Back graft of an animal between spine positions t0..t1 (k: size)
+func _g_back(t: Dictionary, t0: float, t1: float, k: float) -> void:
+	var gm := _gmat(t)
+	var style := str(t["back"])
+	var mid := (t0 + t1) * 0.5
+	var r := sp_r(mid)
+	match style:
+		"shell":
+			_mesh(m.body, CMesh.ball(1.0, 18, 10), _gmat(t, "acc"), _ell_xf(top(mid) - sp_up * r * 0.25, r * 1.2 * k, r * 0.75 * k, float(f["len"]) * (t1 - t0) * 0.55))
+			for i in 4:
+				var tt := lerpf(t0 + 0.08, t1 - 0.08, i / 3.0)
+				_mesh(m.body, CMesh.plate(r * 0.7 * k, r * 0.5 * k, r * 0.08, 0.2, 0.8), gm, CMesh.along(L(top(tt) + sp_up * r * 0.42 * k), sp_up))
+		"spikes", "plates":
+			var n := 7 if style == "spikes" else 5
+			for i in n:
+				var tt := lerpf(t0, t1, i / float(n - 1))
+				var b := top(tt)
+				var h := sp_r(tt) * (0.9 if style == "spikes" else 0.7) * k * (0.7 + 0.5 * sin(PI * i / float(n - 1)))
+				if style == "spikes":
+					_mesh(m.body, CMesh.horn(L(b), L(b + sp_up * h - sp_dir * h * 0.35), sp_r(tt) * 0.16 * k), _gbone(t, "spikes"))
+				else:
+					_mesh(m.body, CMesh.ball(1.0, 10, 8), _gmat(t, "acc"), _ell_xf(b + sp_up * h * 0.4, sp_r(tt) * 0.07, h * 0.6, h * 0.55))
+		"crystals":
+			for i in 6:
+				var tt := lerpf(t0, t1, i / 5.0)
+				var d := (sp_up + Vector3(_v(-0.4, 0.4), 0, 0) - sp_dir * 0.2).normalized()
+				_mesh(m.body, CMesh.crystal(sp_r(tt) * _v(0.6, 1.1) * k, sp_r(tt) * 0.13 * k, 5), _gbone(t, "crystal"), CMesh.along(L(top(tt) - sp_up * 0.02), d))
+		"mushrooms":
+			var stem := _gbone(t, "stem")
+			for i in 5:
+				var tt := _v(t0, t1)
+				var p := top(tt) + Vector3(_v(-0.4, 0.4) * sp_r(tt), 0, 0)
+				var h := sp_r(tt) * _v(0.4, 0.9) * k
+				_mesh(m.body, CMesh.cyl(sp_r(tt) * 0.05, sp_r(tt) * 0.07, h, 8), stem, CMesh.along(L(p + sp_up * h * 0.5), sp_up))
+				_mesh(m.body, CMesh.ball(1.0, 12, 8), _glow(dom, 2.0, 0.4, 0.0, 0.0, Color(t["acc"])), _ell_xf(p + sp_up * h, sp_r(tt) * 0.3 * k, sp_r(tt) * 0.13 * k, sp_r(tt) * 0.3 * k))
+		"moss", "shag":
+			var cm: Material = gm
+			if style == "moss":
+				cm = _gmat({"id": "moss", "col": Color("#4e7a2c")})
+			for i in 9:
+				var tt := lerpf(t0, t1, i / 8.0)
+				if style == "shag":
+					for sx: float in [-1.0, 1.0]:
+						_mesh(m.body, CMesh.ball(1.0, 8, 6), gm, _ell_xf(sp(tt) + Vector3(sx * sp_r(tt) * 0.9, 0, 0) - sp_up * sp_r(tt) * 0.35, sp_r(tt) * 0.25, sp_r(tt) * 0.7 * k, sp_r(tt) * 0.3))
+				else:
+					_mesh(m.body, CMesh.ball(1.0, 8, 6), cm, _ell_xf(top(tt) + Vector3(_v(-0.3, 0.3) * sp_r(tt), 0, 0), sp_r(tt) * (0.5 if style == "moss" else 0.35) * k, sp_r(tt) * 0.18 * k, sp_r(tt) * 0.45 * k))
+		"mane", "leaves":
+			_g_mane(t, k)
+		"fin", "sail":
+			var tips: Array = []
+			var n2 := 6
+			var hgt := sp_r(mid) * (1.2 if style == "fin" else 2.4) * k
+			for i in n2:
+				var tt := lerpf(t0 + 0.05, t1 - 0.05, i / float(n2 - 1))
+				var tip := top(tt) + sp_up * hgt * sin(float(i + 1) / (n2 + 1) * PI) - sp_dir * hgt * (0.4 if style == "fin" else 0.1)
+				tips.append(L(tip))
+				_mesh(m.body, CMesh.limb(L(top(tt)), L(tip), sp_r(tt) * 0.04, sp_r(tt) * 0.015, Vector3.ZERO, 0.0, 5), _gbone(t, "ray"))
+			var all: Array = [L(top(t0))]
+			all.append_array(tips)
+			all.append(L(top(t1)))
+			_mesh(m.body, CMesh.membrane(L(top(mid) - sp_up * r * 0.1), all, 0.12), _gmat(t, "acc", "membrane"))
+		"wings":
+			for sx: float in [-1.0, 1.0]:
+				var root := top(lerpf(t0, t1, 0.7)) + Vector3(sx * r * 0.5, 0, 0)
+				var pv := _node(m.body, L(root))
+				var span := float(f["len"]) * 0.9 * k
+				var wt: Array = [Vector3(sx * span * 0.3, span * 0.35, -span * 0.1), Vector3(sx * span, span * 0.45, -span * 0.3), Vector3(sx * span * 0.85, span * 0.1, -span * 0.6), Vector3(sx * span * 0.3, 0, -span * 0.5)]
+				_mesh(pv, CMesh.membrane(Vector3.ZERO, wt, 0.2), _gmat(t, "acc", "membrane"))
+				_mesh(pv, CMesh.limb(Vector3.ZERO, wt[1], r * 0.06, r * 0.03, Vector3(0, span * 0.1, 0)), _gbone(t, "wing"))
+				m.wings.append({"pivot": pv, "rest": pv.basis, "side": sx, "amp": 0.35, "speed": 3.0})
+		"sac":
+			_mesh(m.body, CMesh.ball(1.0, 16, 10), _glow(dom, 1.2, 0.6, 0.0, 0.7, Color(t["acc"])), _ell_xf(top(mid) + sp_up * r * 0.35 * k, r * 0.7 * k, r * 0.7 * k, r * 0.8 * k))
+
+
+func _g_mane(t: Dictionary, k: float) -> void:
+	var c := sp(0.93)
+	var r := sp_r(0.9)
+	var leafy := str(t["back"]) == "leaves"
+	var mm := _gmat({"id": "leaf", "col": Color("#3f8a2e")}) if leafy else _gmat(t, "acc")
+	for i in 11:
+		var a := TAU * i / 11.0
+		var p := c + (sp_up * cos(a) + Vector3(sin(a), 0, 0)) * r * 1.05
+		if leafy:
+			_mesh(m.body, CMesh.ball(1.0, 8, 6), mm, Transform3D(Basis.looking_at(-sp_dir, (p - c).normalized()) * Basis.from_scale(Vector3(r * 0.35, r * 0.1, r * 0.6) * k), L(p)))
+		else:
+			_mesh(m.body, CMesh.ball(r * 0.4 * k, 8, 6), mm, Transform3D(Basis(), L(p - sp_dir * r * 0.2)))
+
+
+func _g_marks(t: Dictionary) -> void:
+	var n := clampi(int(t["marks"]), 1, 4)
+	var gl := _glow(dom, 2.4, 0.4, 0.0, 0.0, Color(t["acc"]))
+	for i in n:
+		var tt := lerpf(0.2, 0.8, i / maxf(1.0, n - 1.0))
+		for sx: float in [-1.0, 1.0]:
+			var p := sp(tt) + Vector3(sx * sp_r(tt) * 0.96, sp_r(tt) * 0.15, 0)
+			_mesh(m.body, CMesh.ball(1.0, 8, 6), gl, Transform3D(Basis.looking_at(-sp_dir, sp_up) * Basis(Vector3.FORWARD, sx * 0.3) * Basis.from_scale(Vector3(sp_r(tt) * 0.05, sp_r(tt) * 0.55, sp_r(tt) * 0.09)), L(p)))
+
+
+## Tail graft: a chain that sways (like the element tails), ending in the animal's tail shape
+func _g_tail(t: Dictionary) -> void:
+	var style := str(t["tail"])
+	var base := sp(0.02)
+	var r := sp_r(0.08) * 0.5
+	var dir := (-sp_dir * 0.85 - sp_up * 0.2).normalized()
+	var lng := float(f["len"]) * (0.9 if style in ["thin", "twin"] else 0.45)
+	var gm := _gmat(t)
+	var tails := 2 if style == "twin" else 1
+	for w in tails:
+		var d := dir
+		if tails == 2:
+			d = (dir + Vector3((w - 0.5) * 0.6, 0.25, 0)).normalized()
+		var segs := 5
+		var seg := lng / segs
+		var parent: Node3D = m.body
+		var pos := L(base)
+		var nodes: Array = []
+		var rests: Array = []
+		for i in segs:
+			var b := CMesh.along(Vector3.ZERO, d).basis if i == 0 else Basis(Vector3.RIGHT, 0.12 if style in ["thin", "twin"] else 0.0)
+			var n := _node(parent, pos, b)
+			var rr := r * (1.0 - float(i) / segs * (0.7 if style != "brush" else 0.1))
+			if style == "brush":
+				rr = r * (0.9 + 0.9 * sin(PI * (i + 1) / (segs + 1)))
+			_mesh(n, CMesh.limb(Vector3.ZERO, Vector3(0, seg * 1.08, 0), rr, rr * 0.88, Vector3.ZERO, 0.1, 10, 0.05), gm)
+			nodes.append(n)
+			rests.append(n.basis)
+			parent = n
+			pos = Vector3(0, seg, 0)
+		var tip := _node(parent, Vector3(0, seg, 0))
+		match style:
+			"thin", "twin", "brush":
+				_mesh(tip, CMesh.ball(r * 0.6, 10, 8), _gmat(t, "acc"))
+			"flame":
+				for k in 3:
+					_mesh(tip, CMesh.crystal(r * (3.0 - k * 0.6), r * 0.4, 6), _glow(dom, 3.0, 0.6, 0.6, 0.0, Color(t["acc"])), CMesh.along(Vector3.ZERO, Vector3((k - 1) * 0.4, 1.0, 0.2)))
+			"fluke":
+				_mesh(tip, CMesh.membrane(Vector3.ZERO, [Vector3(-r * 3.0, r * 1.2, 0), Vector3(-r * 1.2, r * 0.5, 0), Vector3(0, r * 0.3, 0), Vector3(r * 1.2, r * 0.5, 0), Vector3(r * 3.0, r * 1.2, 0)], 0.3), _gmat(t, "acc", "membrane"))
+			"fan":
+				var tips: Array = []
+				for k2 in 7:
+					var a := lerpf(-1.0, 1.0, k2 / 6.0)
+					tips.append(Vector3(0, cos(a) * r * 3.0, sin(a) * r * 3.0))
+				_mesh(tip, CMesh.membrane(Vector3.ZERO, tips, 0.25), _gmat(t, "acc", "membrane"))
+			"stub":
+				pass
+		m.chains.append({"nodes": nodes, "rest": rests, "amp": 0.14, "walk_amp": 0.18, "speed": 1.8 + w * 0.3, "lag": 0.5, "axis": Vector3.FORWARD, "droop": 0.0})
 
 
 # ================================================================== fewer draw calls

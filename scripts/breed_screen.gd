@@ -5,12 +5,14 @@ extends Control
 ## (they can't be bred together). The lab in the middle shows the result and the timer.
 
 const COL_W := 380.0
+const LVL_W := 92.0           # the level box at the right end of each row
 
 var main
 var stars: Array
 var t := 0.0
 var pick := [-1, -1]          # unit ids of parent 1 and parent 2
 var rows := [{}, {}]          # per column: unit id -> row PanelContainer
+var lvl_cols := [{}, {}]      # per column: unit id -> the row's level box (level + level-up button)
 var lists: Array = []         # the two VBoxContainers
 var art_nodes: Array = []
 var lab_box: VBoxContainer
@@ -55,6 +57,9 @@ func _ready() -> void:
 	Game.hatched.connect(_on_hatched)
 	Game.breeding_ready.connect(_on_ready)
 	Game.acknowledge_ready()          # being in the lab counts as having seen it
+	UI.guide_button(self, "Hybreeding",
+		"Pick parent 1 on the left and parent 2 on the right: different elements, both level 4 or more (feed them to level up).\n\nThe egg takes a few hours. It hatches a hybrid with both elements - or, if you are unlucky, a copy of one parent. Higher levels give better chances.",
+		UI.GOLD, Vector2(594, 670), Vector2(462, 440), 356.0)
 
 
 ## The egg became ready while the lab is open: show it right away
@@ -110,6 +115,7 @@ func _build_lists() -> void:
 		for c in lists[side].get_children():
 			c.queue_free()
 		rows[side] = {}
+		lvl_cols[side] = {}
 		for u in list_units:
 			var row := PanelContainer.new()
 			row.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -117,18 +123,72 @@ func _build_lists() -> void:
 			hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			hb.add_theme_constant_override("separation", 10)
 			row.add_child(hb)
-			hb.add_child(_art(u, Vector2(88, 80), minf(Art.unit_radius(u, 22.0), 32.0)))
+			hb.add_child(_art(u, Vector2(80, 80), minf(Art.unit_radius(u, 22.0), 30.0)))
 			var info := VBoxContainer.new()
 			info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			info.add_theme_constant_override("separation", 0)
+			info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			hb.add_child(info)
-			info.add_child(UI.label(u["name"] + ("  (you)" if u.get("hero", false) else ""), 16, UI.TEXT))
-			info.add_child(UI.label(Game.species_name(u), 13, UI.SOFT))
-			info.add_child(UI.strength_row(u["strengths"], 30.0))
+			var nl := UI.label(u["name"] + ("  (you)" if u.get("hero", false) else ""), 16, UI.TEXT)
+			nl.clip_text = true
+			nl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			nl.custom_minimum_size = Vector2(120, 0)
+			info.add_child(nl)
+			var sl := UI.label(Game.species_name(u), 13, UI.SOFT)
+			sl.clip_text = true
+			sl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			sl.custom_minimum_size = Vector2(120, 0)
+			info.add_child(sl)
+			info.add_child(UI.strength_row(u["strengths"], 24.0))
+			# level, and (below the breeding level) a level-up button right here in the row
+			var lc := VBoxContainer.new()
+			lc.custom_minimum_size = Vector2(LVL_W, 0)
+			lc.alignment = BoxContainer.ALIGNMENT_CENTER
+			lc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			lc.add_theme_constant_override("separation", 4)
+			hb.add_child(lc)
+			lvl_cols[side][u["id"]] = lc
+			_fill_level(lc, u)
 			row.gui_input.connect(_on_row_input.bind(side, u["id"]))
 			lists[side].add_child(row)
 			rows[side][u["id"]] = row
 	_style_rows()
+
+
+## The level box of a row: "Lv 2 / 4" and a button to level up by one for shards
+func _fill_level(lc: VBoxContainer, u: Dictionary) -> void:
+	for c in lc.get_children():
+		lc.remove_child(c)
+		c.queue_free()
+	var lvl := Game.level(u)
+	var at_breed := lvl >= Game.BREED_MIN_LEVEL
+	var l := UI.label(("Lv %d" % lvl) if at_breed else ("Lv %d / %d" % [lvl, Game.BREED_MIN_LEVEL]), 14, UI.GREEN if at_breed else UI.ORANGE)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lc.add_child(l)
+	if at_breed:
+		return
+	var b := UI.feed_button(u, "Feed  ·  %d" % Game.feed_price(u), Vector2(LVL_W, 32), 12)
+	var why := Game.can_feed(u)
+	b.disabled = why != ""
+	b.tooltip_text = why if why != "" else "Feed for %d shards - %d feedings make level %d" % [Game.feed_price(u), Game.FEEDS_PER_LEVEL, lvl + 1]
+	b.pressed.connect(func(): _feed(u))
+	lc.add_child(b)
+
+
+## Feeds a creature once, right here (4 feedings = 1 level), and updates its rows and the lab
+func _feed(u: Dictionary) -> void:
+	if Game.feed(u):
+		_refresh_levels()
+		_update_lab()
+
+
+## Updates every row's level box (shards changed, so other buttons may be (un)affordable now)
+func _refresh_levels() -> void:
+	for side in 2:
+		for id in lvl_cols[side]:
+			var u = Game.get_unit(id)
+			if u != null and is_instance_valid(lvl_cols[side][id]):
+				_fill_level(lvl_cols[side][id], u)
 
 
 ## Highlight the picked parents, darken everything that can't be picked
@@ -173,7 +233,6 @@ func _update_lab() -> void:
 		c.queue_free()
 	progress = null
 	lab_box.add_child(UI.label("Hybreeding lab", 26, UI.GOLD))
-	lab_box.add_child(UI.wrap_label("Pick parent 1 on the left and parent 2 on the right. The child gets all elements of both parents (max %d) and their strengths, plus +%d%% health and attack per extra element. Parents stay in your crew. No energy? Sell a creature below." % [Game.MAX_ELEMENTS, int(Game.ELEMENT_BONUS * 100)], 13, UI.SOFT, 400))
 	lab_box.add_child(UI.label("Hybreeding energy: %d" % Game.breed_charges, 17, UI.GOLD))
 
 	if Game.is_breeding():
@@ -198,10 +257,22 @@ func _update_lab() -> void:
 			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			box.add_child(l)
 		else:
-			box.add_child(_art(pair[i], Vector2(170, 96), Art.unit_radius(pair[i], 30.0)))
-			var l := UI.label(pair[i]["name"], 15)
+			var pu: Dictionary = pair[i]
+			box.add_child(_art(pu, Vector2(170, 96), Art.unit_radius(pu, 30.0)))
+			var l := UI.label(pu["name"], 15)
 			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			box.add_child(l)
+			# below the breeding level: feed it right here (4 feedings = 1 level)
+			if Game.level(pu) < Game.BREED_MIN_LEVEL:
+				var fl := UI.label("Lv %d / %d" % [Game.level(pu), Game.BREED_MIN_LEVEL], 12, UI.ORANGE)
+				fl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				box.add_child(fl)
+				var lb := UI.feed_button(pu, "Feed  ·  %d shards" % Game.feed_price(pu), Vector2(170, 34), 13)
+				var fwhy := Game.can_feed(pu)
+				lb.disabled = fwhy != ""
+				lb.tooltip_text = fwhy
+				lb.pressed.connect(func(): _feed(pu))
+				box.add_child(lb)
 		row.add_child(box)
 		if i == 0:
 			row.add_child(UI.label("+", 36, UI.PINK))
@@ -211,8 +282,7 @@ func _update_lab() -> void:
 		var child_el := Game.child_elements(a, b)
 		var chance := Game.hybrid_chance(a, b)
 		lab_box.add_child(UI.label("Chance of a new hybrid: %d%%" % int(round(chance * 100)), 18, UI.GREEN if chance >= 0.6 else UI.GOLD))
-		lab_box.add_child(UI.wrap_label("Otherwise a copy of one parent hatches. Higher levels give a better chance.", 13, UI.SOFT, 400))
-		lab_box.add_child(UI.wrap_label("Hybrid: %d elements, needs %s to grow.\nIt gets the strengths of all its elements:" % [child_el.size(), _time_text(Game.breed_time(child_el.size()))], 14, UI.TEXT, 400))
+		lab_box.add_child(UI.label("%d elements  ·  grows %s" % [child_el.size(), _time_text(Game.breed_time(child_el.size()))], 14, UI.TEXT))
 		lab_box.add_child(UI.strength_row(Game.strengths_of(child_el), 38.0))
 	else:
 		lab_box.add_child(UI.wrap_label(err, 14, UI.SOFT, 400))
@@ -251,8 +321,6 @@ func _add_sell_buttons() -> void:
 			_build_lists()
 			_update_lab())
 		row.add_child(b)
-	if not any:
-		lab_box.add_child(UI.wrap_label("Need energy? Pick a creature and sell it here for +%d hybreeding energy." % Game.SELL_ENERGY, 12, UI.SOFT, 400))
 
 
 func _on_breed() -> void:
@@ -297,7 +365,6 @@ func _show_growing() -> void:
 	lab_box.add_child(progress)
 	progress_label = UI.label("", 16, UI.TEXT)
 	lab_box.add_child(progress_label)
-	lab_box.add_child(UI.wrap_label("Only one creature can grow at a time. You can keep playing - it also grows while the game is closed.", 13, UI.SOFT, 400))
 
 
 ## The egg is ready: a glowing egg and the Hatch button
@@ -312,7 +379,7 @@ func _show_ready() -> void:
 		Art.draw_icon(egg, "egg", egg.size / 2.0, 52.0, Color.WHITE, t))
 	art_nodes.append(egg)
 	lab_box.add_child(egg)
-	lab_box.add_child(UI.wrap_label("Your new creature is ready to hatch! Chance of a new hybrid: %d%%" % int(round(float(br.get("chance", 0.3)) * 100)), 15, UI.TEXT, 400))
+	lab_box.add_child(UI.label("Ready to hatch!  ·  hybrid chance %d%%" % int(round(float(br.get("chance", 0.3)) * 100)), 15, UI.TEXT))
 	var hb := UI.button("Hatch!", UI.GOLD, Vector2(400, 54), 22)
 	hb.pressed.connect(func(): Game.hatch_now())
 	lab_box.add_child(hb)
@@ -324,7 +391,7 @@ func _on_hatched(child: Dictionary) -> void:
 	lab_box.add_child(HSeparator.new())
 	if child.has("copy_of"):
 		lab_box.add_child(UI.label("No hybrid this time...", 20, UI.GOLD))
-		lab_box.add_child(UI.wrap_label("A copy of %s hatched. Higher levels give a better chance." % child["copy_of"], 14, UI.SOFT, 400))
+		lab_box.add_child(UI.label("A copy of %s hatched." % child["copy_of"], 14, UI.SOFT))
 	else:
 		lab_box.add_child(UI.label("A new hybrid is born!", 20, UI.GREEN))
 	lab_box.add_child(_art(child, Vector2(400, 100), Art.unit_radius(child, 28.0)))

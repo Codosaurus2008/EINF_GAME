@@ -317,7 +317,7 @@ func _bed_rocks(rv: Dictionary, rng: RandomNumberGenerator) -> void:
 const FOAM_SHADER := """
 shader_type spatial;
 render_mode blend_mix, cull_disabled, depth_draw_never, shadows_disabled;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hash(vec2 p) { uvec2 q = uvec2(ivec2(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
 float vnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
@@ -351,12 +351,34 @@ varying vec3 wp;
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hash(vec2 p) { uvec2 q = uvec2(ivec2(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
 float vnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
 	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// steep little ripples (narrow crests) in several directions, their fronts bent by a warp;
+// returns the slope in the plane (t1, t2) and how rough the surface is
+vec2 ripples2(vec2 q, float lam, float t, out float energy) {
+	vec2 wq = q / lam;
+	vec2 warp = vec2(vnoise(wq * 0.23 + vec2(t * 0.21, 0.0)), vnoise(wq * 0.23 + vec2(9.1, -t * 0.17))) - 0.5;
+	float patch_k = 0.5 + vnoise(wq * 0.05 + vec2(t * 0.05, 2.3));
+	vec2 sl = vec2(0.0);
+	energy = 0.0;
+	for (int i = 0; i < 5; i++) {
+		float fi = float(i);
+		float ang = (fract(sin(fi * 12.9898 + lam) * 43758.5453) - 0.5) * 5.0;
+		vec2 d2 = vec2(cos(ang), sin(ang));
+		float k = 6.2831853 / (lam * (0.7 + 0.15 * fi));
+		float ph = dot(q, d2) * k - t * sqrt(9.8 * k + 0.000074 * k * k * k) + fi * 2.37 + dot(warp, vec2(d2.y, -d2.x)) * 6.0;
+		float bb = 0.5 + 0.5 * sin(ph);
+		float dh = 1.25 * pow(bb, 1.5) * cos(ph);
+		sl += d2 * dh * 0.3;
+		energy += abs(dh) * 0.3;
+	}
+	energy *= patch_k;
+	return sl * patch_k;
 }
 void fragment() {
 	float steep = COLOR.r;
@@ -373,7 +395,23 @@ void fragment() {
 	vec3 up = normalize(wp);
 	vec3 t1 = normalize(cross(up, vec3(0.0, 1.0, 0.1)));
 	vec3 t2 = cross(up, t1);
-	vec3 n = normalize(up + (t1 * (n1 - 0.5) + t2 * (n2 - 0.5)) * (0.25 + steep * 0.5));
+	vec3 n = up + (t1 * (n1 - 0.5) + t2 * (n2 - 0.5)) * (0.25 + steep * 0.5);
+	// fine, steep ripples on top (wind on lakes, the current on streams), faded out only where
+	// they would get smaller than a few pixels - no smooth mirror, no shimmer far away
+	float pix = length(fwidth(wp));
+	vec2 rq = vec2(dot(wp, t1), dot(wp, t2));
+	float rough = 0.0;
+	float e1 = 0.0;
+	float e2 = 0.0;
+	float kf = 1.0 - smoothstep(0.01, 0.03, pix);
+	float ks = 1.0 - smoothstep(0.03, 0.1, pix);
+	vec2 rs1 = vec2(0.0);
+	vec2 rs2 = vec2(0.0);
+	if (kf > 0.01) { rs1 = ripples2(rq, 0.12, TIME * (1.0 + speed * 0.4), e1); }
+	if (ks > 0.01) { rs2 = ripples2(rq + vec2(0.0, TIME * speed * 0.3), 0.38, TIME, e2); }
+	n += (t1 * (rs1.x * kf + rs2.x * ks) + t2 * (rs1.y * kf + rs2.y * ks)) * (0.7 + steep * 0.4) * (1.0 - lava);
+	rough = clamp((e1 * kf + e2 * ks) * 0.5 + steep * 0.3, 0.0, 1.0);
+	n = normalize(n);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	float edge = still > 0.5 ? 1.0 : 1.0 - abs(UV.x - 0.5) * 2.0;
 	// white water on rapids and falls, a little foam along the banks
@@ -400,8 +438,8 @@ void fragment() {
 		float body = 1.0 - exp(-path * 0.6);
 		ALBEDO = water;
 		EMISSION = sky_col.rgb * f * 0.45;
-		ROUGHNESS = 0.03 + foam * 0.5;
-		SPECULAR = 0.8;
+		ROUGHNESS = 0.05 + rough * 0.16 + foam * 0.5;
+		SPECULAR = 0.65;
 		ALPHA = clamp(max(max(body * 0.95, f * 0.75), foam) + 0.06, 0.0, 0.97) * smoothstep(0.0, 0.12, edge + 0.02) * (0.4 + 0.6 * end_k + foam);
 	}
 }

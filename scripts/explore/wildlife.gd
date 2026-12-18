@@ -63,7 +63,12 @@ var feed_goal := false
 # personality: every animal of a species reacts a little differently
 var bold := 0.5                 # 0 very shy (runs early) .. 1 bold (comes close, investigates)
 var partner: Wildlife = null    # a member of its own kind it is going to / greeting
-var heard_t := -100.0           # last noise it reacted to (world time)
+var heard_t := -100.0
+var variant := 0                # colouring (species with "variants")
+var water_lift := 0.0           # amphibians: swimming at the surface of the water
+var swim_k := 0.0               # 0 on land .. 1 swimming
+var lie_k := 0.0                # lying down (capybaras)
+var sit_k := 0.0           # last noise it reacted to (world time)
 
 static var _skins := {}
 
@@ -91,9 +96,39 @@ func setup(id: String, w: SphereWorld, pos: Vector3, seed_value: int) -> void:
 	# the body is the same for every animal of a species (its merged meshes are shared, see
 	# _merge_parts); behaviour stays individual
 	rng.seed = hash(id) + 11
-	_build()
-	_merge_parts()
+	# some species come in a few colourings (built once each, shared)
+	variant = posmod(seed_value, int(sp.get("variants", 1)))
+	rng.seed = hash(id) + 11 + variant * 7919
+	var pk := "%s|%d" % [id, variant]
+	if _protos.has(pk):
+		_from_proto(_protos[pk])
+	else:
+		var before := _vars()
+		_build()
+		_merge_parts()
+		_make_proto(pk, before)
 	rng.seed = seed_value + 977
+	# individual size
+	if sp.has("size_var"):
+		var k := 1.0 + rng.randf_range(-1.0, 1.0) * float(sp["size_var"])
+		body.scale = Vector3.ONE * k
+		size *= k
+	_limit_view()
+
+
+## Animals were 80 % of all draw calls (each one 6-10 meshes, 100+ alive): small ones are now
+## only drawn up to ~25 m, big ones up to ~60 m (fading out). On the small planets the ground
+## curves away after 20-40 m anyway, and fog hides the rest.
+func _limit_view() -> void:
+	var far := clampf(16.0 + size * 9.0, 22.0, 62.0)
+	for n in find_children("*", "GeometryInstance3D", true, false):
+		var g := n as GeometryInstance3D
+		g.visibility_range_end = far
+		g.visibility_range_end_margin = 4.0
+		g.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+		# small details (eyes, claws, ...) stop earlier still
+		if g is MeshInstance3D and (g as MeshInstance3D).get_aabb().get_longest_axis_size() < size * 0.12:
+			g.visibility_range_end = far * 0.45
 
 
 func prompt() -> String:
@@ -183,6 +218,18 @@ func _build() -> void:
 				_build_baboon(col, acc, s)
 			"toucan":
 				_build_toucan(col, acc, s)
+			"capybara":
+				_build_capybara(col, acc, s)
+			"goose":
+				_build_goose(col, acc, s)
+			"dolphin":
+				_build_dolphin(col, acc, s)
+			"sea_turtle":
+				_build_sea_turtle(col, acc, s)
+			"reef_fish":
+				_build_reef_fish(col, acc, s)
+			"beast":
+				_build_beast(col, acc, s)
 		add_hitbox(maxf(0.5, s * 0.9), Vector3(0, s * 0.6, 0))
 		return
 	match plan:
@@ -213,6 +260,125 @@ func _build() -> void:
 	add_hitbox(maxf(0.5, s * 0.9), Vector3(0, s * 0.6, 0))
 
 
+# ================================================================== built once per species
+## Building an animal from its many shapes took 20-35 ms - a visible stutter each time one
+## appeared. The body is the same for every animal of a species (and colouring), so it is built
+## once; every further animal gets a copy of it (a few ms): its parts, the references to its
+## moving parts (legs, head, eyes ...) and the settings the build made.
+static var _protos := {}         # "species|variant" -> {"body", "refs", "vals", "metas"}
+
+
+func _vars() -> Dictionary:
+	var d := {}
+	for pr: Dictionary in get_script().get_script_property_list():
+		if int(pr["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			var v: Variant = get(pr["name"])
+			if not (v is Object) and not (v is Array) and not (v is Dictionary):
+				d[pr["name"]] = v
+	return d
+
+
+## v with every node of the body replaced by its path in the body (and back with _dec)
+func _enc(v: Variant) -> Variant:
+	if v is Node:
+		var n := v as Node
+		if n == body:
+			return {"np": NodePath(".")}
+		if body.is_ancestor_of(n):
+			return {"np": body.get_path_to(n)}
+		return null
+	if v is Array:
+		var out: Array = []
+		var any := false
+		for x: Variant in v:
+			var e: Variant = _enc(x)
+			if e == null and (x is Object):
+				return null
+			if e != null:
+				any = true
+			out.append(e if e != null else {"raw": x})
+		return out if any else null
+	return null
+
+
+static func _dec(e: Variant, root: Node) -> Variant:
+	if e is Dictionary:
+		var d: Dictionary = e
+		if d.has("np"):
+			return root.get_node_or_null(d["np"])
+		return d.get("raw")
+	if e is Array:
+		var out: Array = []
+		for x: Variant in e:
+			out.append(_dec(x, root))
+		return out
+	return e
+
+
+func _make_proto(pk: String, before: Dictionary) -> void:
+	# (only animals whose whole body hangs under `body`, plus the hitbox)
+	for c in get_children():
+		if c != body and not (c is StaticBody3D):
+			return
+	# (fixed names for all parts: a copy gives automatic names like "@Node3D@6481" new numbers,
+	# and the references below are paths by name)
+	var counter: Array = [0]
+	_name_parts(body, counter)
+	var pr := {"refs": {}, "vals": {}, "metas": {}}
+	for p2: Dictionary in get_script().get_script_property_list():
+		if not (int(p2["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE):
+			continue
+		var nm: String = p2["name"]
+		var v: Variant = get(nm)
+		if v is Node or v is Array:
+			var e: Variant = _enc(v)
+			if e != null:
+				pr["refs"][nm] = e
+			elif v is Array and not (v as Array).is_empty() and not _has_obj(v):
+				pr["vals"][nm] = (v as Array).duplicate(true)
+		elif not (v is Object) and not (v is Dictionary):
+			if not before.has(nm) or before[nm] != v:
+				pr["vals"][nm] = v
+	for m: StringName in get_meta_list():
+		var e2: Variant = _enc(get_meta(m))
+		if e2 != null:
+			pr["metas"][m] = e2
+	pr["body"] = body.duplicate()
+	_protos[pk] = pr
+
+
+static func _name_parts(n: Node, counter: Array) -> void:
+	for c in n.get_children():
+		c.name = "p%d" % int(counter[0])
+		counter[0] = int(counter[0]) + 1
+		_name_parts(c, counter)
+
+
+static func _has_obj(v: Variant) -> bool:
+	if v is Object:
+		return true
+	if v is Array:
+		for x: Variant in v:
+			if _has_obj(x):
+				return true
+	return false
+
+
+func _from_proto(pr: Dictionary) -> void:
+	body = (pr["body"] as Node3D).duplicate()
+	add_child(body)
+	for nm: String in pr["refs"]:
+		set(nm, _dec(pr["refs"][nm], body))
+	for nm2: String in pr["vals"]:
+		var v2: Variant = pr["vals"][nm2]
+		set(nm2, (v2 as Array).duplicate(true) if v2 is Array else v2)
+	for m: StringName in pr["metas"]:
+		set_meta(m, _dec(pr["metas"][m], body))
+	if plan == "xeno":
+		genes = sp.get("genes", {})
+	add_hitbox(maxf(0.5, size * 0.9), Vector3(0, size * 0.6, 0))
+
+
 # ================================================================== fewer draw calls
 ## An animal is built from many small shapes. Shapes that sit on the same moving part (body,
 ## leg, wing, head ...) and share a material become one mesh - an animal then costs a handful
@@ -228,7 +394,7 @@ func _merge_parts() -> void:
 	for sg in segs:
 		keep[(sg as Node).get_instance_id()] = true
 	for m: String in ["mouth", "core"]:
-		var mn = get_meta(m, null)
+		var mn = get_meta(m) if has_meta(m) else null
 		if mn is Node:
 			keep[(mn as Node).get_instance_id()] = true
 	var counter: Array = [0]
@@ -255,7 +421,7 @@ func _merge_under(n: Node, keep: Dictionary, counter: Array) -> void:
 		var list: Array = groups[gk]
 		if list.size() < 2:
 			continue
-		var ck := "%s|%d" % [species_id, int(counter[0])]
+		var ck := "%s|%d|%d" % [species_id, variant, int(counter[0])]
 		counter[0] = int(counter[0]) + 1
 		var mesh: ArrayMesh = _merged.get(ck, null)
 		if mesh == null:
@@ -862,6 +1028,287 @@ func _build_toucan(col: Color, acc: Color, s: float) -> void:
 		_seg(bob, _mat(Color("#8a8a90")), Vector3(sx * s * 0.05, -s * 0.1, s * 0.02), Vector3(sx * s * 0.05, -s * 0.2, s * 0.04), s * 0.012, s * 0.01, 4)
 
 
+## Capybara poses: lying down (legs folded under, belly on the ground), sitting up on its
+## haunches, swimming (body low in the water, head up, legs paddling), twitching ears
+func _animate_capybara(delta: float) -> void:
+	var still := clampf(1.0 - moving * 2.0, 0.0, 1.0)
+	lie_k = move_toward(lie_k, still if idle_mode == "rest" and swim_k < 0.3 else 0.0, delta * 0.8)
+	var want_sit := still if idle_mode == "look" and swim_k < 0.3 and (int(t * 0.13 + float(variant)) % 3 == 0) else 0.0
+	sit_k = move_toward(sit_k, want_sit, delta * 0.9)
+	var s := size
+	bob.position.y -= lie_k * s * 0.17 + sit_k * s * 0.05
+	bob.rotation.x = -sit_k * 0.32 + swim_k * -0.06
+	for l: Array in legs:
+		var pv: Node3D = l[0]
+		var front := pv.position.z > 0.0
+		if lie_k > 0.0:
+			pv.rotation.x = lerpf(pv.rotation.x, (-1.35 if front else 1.25), lie_k)
+		if sit_k > 0.0 and not front:
+			pv.rotation.x = lerpf(pv.rotation.x, 1.1, sit_k)
+		if swim_k > 0.0:
+			pv.rotation.x = lerpf(pv.rotation.x, sin(t * 5.0 + float(l[1])) * 0.7, swim_k)
+	for e: Node3D in ears:
+		var tw := maxf(0.0, sin(t * 0.7 + e.position.x * 40.0) * 8.0 - 7.0)
+		e.rotation.z = signf(e.position.x) * tw * 0.5
+
+
+## Marsh goose: a big, heavy goose (it carries you across lakes and the sea shallows): a plump
+## boat-shaped body, a long S-curved neck, a black head and neck with a white cheek patch, a
+## dark orange-brown bill, folded grey-brown wings with pale edges, a short dark tail, orange
+## legs with webbed feet. Feet at y = 0 like the other walkers.
+func _build_goose(col: Color, acc: Color, s: float) -> void:
+	var body_c := Color.from_hsv(col.h, col.s * rng.randf_range(0.8, 1.1), col.v * rng.randf_range(0.9, 1.08))
+	var body_m := _fur_mat(body_c)
+	var belly_m := _fur_mat(body_c.lightened(0.45))
+	var wing_m := _fur_mat(body_c.darkened(0.18))
+	var black := _plain_mat("goose_black", Color("#1c1b1a"), 0.7)
+	var white := _plain_mat("goose_white", Color("#e8e4da"), 0.75)
+	var bill := _plain_mat("goose_bill_%s" % acc.to_html(false), acc, 0.45)
+	var leg_m := _plain_mat("goose_leg", Color("#c8743a"), 0.6)
+	var hy := s * 0.26
+	# ---- body: plump, boat-shaped, the chest a little higher
+	_ell(bob, body_m, Vector3(0, hy + s * 0.1, -s * 0.02), Vector3(s * 0.16, s * 0.14, s * 0.3), Vector3(0.08, 0, 0), 18)
+	_ell(bob, belly_m, Vector3(0, hy + s * 0.05, -s * 0.03), Vector3(s * 0.145, s * 0.11, s * 0.26), Vector3(0.08, 0, 0), 16)
+	_ell(bob, body_m, Vector3(0, hy + s * 0.13, s * 0.17), Vector3(s * 0.12, s * 0.12, s * 0.13), Vector3(-0.2, 0, 0), 14)
+	# folded wings along the sides, pale feather edges
+	for sx: float in [-1.0, 1.0]:
+		var pv := Node3D.new()
+		pv.position = Vector3(sx * s * 0.12, hy + s * 0.15, s * 0.05)
+		bob.add_child(pv)
+		_ell(pv, wing_m, Vector3(sx * s * 0.02, 0, -s * 0.12), Vector3(s * 0.05, s * 0.09, s * 0.24), Vector3(0.12, sx * 0.08, 0), 12)
+		for f in 3:
+			_ell(pv, belly_m, Vector3(sx * s * 0.035, -s * (0.03 + f * 0.025), -s * (0.06 + f * 0.07)), Vector3(s * 0.02, s * 0.012, s * 0.07), Vector3(0.15, 0, 0), 8)
+		wings.append([pv, sx])
+	# short dark tail, tipped up
+	_ell(bob, black, Vector3(0, hy + s * 0.16, -s * 0.31), Vector3(s * 0.08, s * 0.035, s * 0.08), Vector3(0.45, 0, 0), 10)
+	_ell(bob, white, Vector3(0, hy + s * 0.08, -s * 0.28), Vector3(s * 0.07, s * 0.04, s * 0.05), Vector3(0.2, 0, 0), 8)
+	# ---- the long S-curved black neck
+	var base := Vector3(0, hy + s * 0.2, s * 0.24)
+	var mid := Vector3(0, hy + s * 0.38, s * 0.3)
+	var top := Vector3(0, hy + s * 0.52, s * 0.27)
+	_seg(bob, black, base, mid, s * 0.06, s * 0.042, 10)
+	_seg(bob, black, mid, top, s * 0.042, s * 0.038, 10)
+	head = Node3D.new()
+	head.position = top + Vector3(0, s * 0.03, s * 0.01)
+	bob.add_child(head)
+	_ell(head, black, Vector3.ZERO, Vector3(s * 0.05, s * 0.05, s * 0.07), Vector3.ZERO, 12)
+	# the white cheek patch ("chin strap")
+	for sx: float in [-1.0, 1.0]:
+		_ell(head, white, Vector3(sx * s * 0.032, -s * 0.015, -s * 0.005), Vector3(s * 0.022, s * 0.032, s * 0.04), Vector3(0, 0, 0), 8)
+	_seg(head, bill, Vector3(0, -s * 0.005, s * 0.05), Vector3(0, -s * 0.018, s * 0.13), s * 0.024, s * 0.012, 8)
+	var eye_m := _plain_mat("goose_eye", Color("#100c08"), 0.08)
+	for sx: float in [-1.0, 1.0]:
+		_ell(head, eye_m, Vector3(sx * s * 0.043, s * 0.015, s * 0.025), Vector3(s * 0.008, s * 0.009, s * 0.009), Vector3.ZERO, 6)
+	# ---- legs: orange, the knee hidden in the body, webbed feet
+	for sx: float in [-1.0, 1.0]:
+		var lp := Node3D.new()
+		lp.position = Vector3(sx * s * 0.06, hy, -s * 0.02)
+		bob.add_child(lp)
+		var foot := Vector3(0, -hy + s * 0.012, s * 0.02)
+		_seg(lp, leg_m, Vector3.ZERO, foot, s * 0.018, s * 0.014, 6)
+		_ell(lp, leg_m, foot + Vector3(0, 0, s * 0.04), Vector3(s * 0.04, s * 0.008, s * 0.05), Vector3.ZERO, 8)
+		legs.append([lp, 0.0 if sx < 0.0 else PI])
+
+
+## Panama capybara (Hydrochoerus isthmius): a low, heavy barrel of a body with the rump a
+## little higher than the shoulders and no tail, short thick legs, a big deep head with a blunt
+## rounded muzzle, eyes and ears set high (it can look out while lying in the water almost
+## hidden). Built as ONE smooth, uniform shape in one fur colour (no separate patches, toes or
+## glands sticking out). Every animal gets one of four colourings and its own size.
+func _build_capybara(col: Color, _acc: Color, s: float) -> void:
+	var hue_shift := rng.randf_range(-0.025, 0.02)
+	var base := Color.from_hsv(fposmod(col.h + hue_shift, 1.0), clampf(col.s * rng.randf_range(0.85, 1.15), 0.0, 1.0), col.v * rng.randf_range(0.85, 1.1))
+	# ONE fur for the whole animal: a uniform, smooth body (no patches or parts sticking out)
+	var fur := _fur_mat(base)
+	var dark := _plain_mat("capy_skin", Color("#2e2622"), 0.55)
+	# ---- body: one smooth barrel, the rump a little higher and rounder than the shoulders;
+	# the parts overlap deeply so they melt into one shape
+	_ell(bob, fur, Vector3(0, s * 0.31, -s * 0.03), Vector3(s * 0.18, s * 0.18, s * 0.36), Vector3(0.04, 0, 0), 18)
+	_ell(bob, fur, Vector3(0, s * 0.325, -s * 0.18), Vector3(s * 0.175, s * 0.185, s * 0.2), Vector3.ZERO, 18)
+	_ell(bob, fur, Vector3(0, s * 0.30, s * 0.2), Vector3(s * 0.15, s * 0.16, s * 0.18), Vector3(-0.1, 0, 0), 16)
+	# ---- neck: short and thick, flowing into the head
+	_ell(bob, fur, Vector3(0, s * 0.35, s * 0.31), Vector3(s * 0.12, s * 0.125, s * 0.12), Vector3(-0.45, 0, 0), 14)
+	# ---- legs: short, thick, rounded at the bottom (no toes sticking out)
+	for i in 2:
+		for sx: float in [-1.0, 1.0]:
+			var front := i == 0
+			var pv := Node3D.new()
+			var hy := s * (0.2 if front else 0.215)
+			pv.position = Vector3(sx * s * (0.095 if front else 0.105), hy, s * (0.21 if front else -0.24))
+			bob.add_child(pv)
+			var foot := Vector3(0, -hy + s * 0.03, s * 0.01)
+			_seg(pv, fur, Vector3.ZERO, foot, s * 0.06, s * 0.045, 10)
+			_ell(pv, fur, foot, Vector3(s * 0.047, s * 0.03, s * 0.055), Vector3.ZERO, 10)
+			legs.append([pv, i * PI + (0.0 if sx < 0.0 else PI)])
+	# ---- head: big, deep, flat on top, a blunt rounded muzzle - all in the same fur
+	head = Node3D.new()
+	head.position = Vector3(0, s * 0.43, s * 0.4)
+	head.scale = Vector3.ONE * 1.15
+	bob.add_child(head)
+	_ell(head, fur, Vector3(0, 0, -s * 0.01), Vector3(s * 0.1, s * 0.1, s * 0.12), Vector3.ZERO, 16)
+	_ell(head, fur, Vector3(0, -s * 0.01, s * 0.1), Vector3(s * 0.088, s * 0.095, s * 0.11), Vector3.ZERO, 16)
+	_ell(head, fur, Vector3(0, -s * 0.015, s * 0.16), Vector3(s * 0.08, s * 0.085, s * 0.05), Vector3.ZERO, 14)
+	# a small dark nose, flush with the muzzle
+	_ell(head, dark, Vector3(0, s * 0.018, s * 0.2), Vector3(s * 0.034, s * 0.016, s * 0.008), Vector3(-0.25, 0, 0), 10)
+	# eyes high on the head: dark and glossy, set into the fur
+	var eye_m := _plain_mat("capy_eye", Color("#1c120c"), 0.06)
+	for sx: float in [-1.0, 1.0]:
+		_ell(head, eye_m, Vector3(sx * s * 0.082, s * 0.045, s * 0.03), Vector3(s * 0.014, s * 0.017, s * 0.018), Vector3(0, sx * 0.3, 0), 10)
+	# small round ears lying close to the head (they twitch)
+	for sx: float in [-1.0, 1.0]:
+		var ep := Node3D.new()
+		ep.position = Vector3(sx * s * 0.066, s * 0.085, -s * 0.07)
+		head.add_child(ep)
+		_ell(ep, fur, Vector3.ZERO, Vector3(s * 0.022, s * 0.02, s * 0.012), Vector3(-0.2, sx * 0.4, sx * 0.3), 10)
+		ears.append(ep)
+
+
+static var _plain := {}
+## A plain shared material (skin, wet eyes)
+func _plain_mat(key: String, c: Color, rough: float) -> StandardMaterial3D:
+	if _plain.has(key):
+		return _plain[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = rough
+	m.metallic_specular = 0.9 if rough < 0.2 else 0.5
+	_plain[key] = m
+	return m
+
+
+## Fur: strands running along the body (an anisotropic noise texture and its normal map,
+## mapped from all sides), very rough, with a soft sheen at the edges like real hair.
+## One material per colour (shared by all animals of that colouring).
+static var _fur_tex: Array = []
+static var _fur_cache := {}
+func _fur_mat(c: Color) -> StandardMaterial3D:
+	var key := c.to_html(false)
+	if _fur_cache.has(key):
+		return _fur_cache[key]
+	if _fur_tex.is_empty():
+		var nz := FastNoiseLite.new()
+		nz.seed = 7
+		nz.noise_type = FastNoiseLite.TYPE_SIMPLEX
+		nz.frequency = 0.9
+		var img := Image.create(128, 128, false, Image.FORMAT_RGB8)
+		var hm := Image.create(128, 128, false, Image.FORMAT_RGB8)
+		for y in 128:
+			for x in 128:
+				# long thin strands: stretched along y, a second finer layer, tileable
+				var a := TAU * x / 128.0
+				var b2 := TAU * y / 128.0
+				var n1 := nz.get_noise_3d(cos(a) * 6.0, sin(a) * 6.0, cos(b2) * 0.6 + sin(b2) * 0.6)
+				var n2 := nz.get_noise_3d(cos(a) * 14.0 + 3.0, sin(a) * 14.0, cos(b2) * 1.4)
+				var v := clampf(0.55 + n1 * 0.35 + n2 * 0.25, 0.0, 1.0)
+				img.set_pixel(x, y, Color(v * 0.28 + 0.72, v * 0.28 + 0.72, v * 0.28 + 0.72))
+				hm.set_pixel(x, y, Color(v, v, v))
+		img.generate_mipmaps()
+		hm.bump_map_to_normal_map(6.0)
+		hm.generate_mipmaps()
+		_fur_tex = [ImageTexture.create_from_image(img), ImageTexture.create_from_image(hm)]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.albedo_texture = _fur_tex[0]
+	m.normal_enabled = true
+	m.normal_texture = _fur_tex[1]
+	m.normal_scale = 0.55
+	m.uv1_triplanar = true
+	m.uv1_triplanar_sharpness = 2.0
+	m.uv1_scale = Vector3(70.0, 24.0, 70.0)
+	m.roughness = 0.93
+	m.rim_enabled = true
+	m.rim = 0.12
+	m.rim_tint = 0.3
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_fur_cache[key] = m
+	return m
+
+
+## Dolphin / whale: a smooth torpedo with a beak, dorsal fin, flippers and tail flukes
+func _build_dolphin(col: Color, acc: Color, s: float) -> void:
+	var back := skin(col)
+	var belly := skin(col.lightened(0.55))
+	_ell(bob, back, Vector3.ZERO, Vector3(s * 0.16, s * 0.15, s * 0.5), Vector3.ZERO, 14)
+	_ell(bob, belly, Vector3(0, -s * 0.06, s * 0.04), Vector3(s * 0.135, s * 0.1, s * 0.45), Vector3.ZERO, 12)
+	head = Node3D.new()
+	head.position = Vector3(0, s * 0.02, s * 0.46)
+	bob.add_child(head)
+	_ell(head, back, Vector3.ZERO, Vector3(s * 0.13, s * 0.12, s * 0.16), Vector3.ZERO, 12)
+	_seg(head, belly, Vector3(0, -s * 0.03, s * 0.1), Vector3(0, -s * 0.04, s * 0.34), s * 0.05, s * 0.03, 8)
+	for sx: float in [-1.0, 1.0]:
+		_eye1(head, Vector3(sx * s * 0.105, s * 0.035, s * 0.06), s * 0.025)
+	_ell(bob, back, Vector3(0, s * 0.17, -s * 0.05), Vector3(s * 0.015, s * 0.12, s * 0.1), Vector3(-0.5, 0, 0), 8)
+	_seg(bob, back, Vector3(0, 0, -s * 0.4), Vector3(0, s * 0.02, -s * 0.85), s * 0.1, s * 0.04, 8)
+	tail = Node3D.new()
+	tail.position = Vector3(0, s * 0.02, -s * 0.85)
+	bob.add_child(tail)
+	for sx: float in [-1.0, 1.0]:
+		_ell(tail, back, Vector3(sx * s * 0.14, 0, -s * 0.03), Vector3(s * 0.16, s * 0.015, s * 0.07), Vector3(0, sx * 0.3, 0), 8)
+		var pv := Node3D.new()
+		pv.position = Vector3(sx * s * 0.13, -s * 0.06, s * 0.2)
+		bob.add_child(pv)
+		_ell(pv, back, Vector3(sx * s * 0.14, -s * 0.03, -s * 0.04), Vector3(s * 0.16, s * 0.015, s * 0.07), Vector3(0, sx * 0.4, 0), 8)
+		wings.append([pv, sx])
+
+
+## Sea turtle: domed patterned shell, a small head, four flippers (the front ones row)
+func _build_sea_turtle(col: Color, acc: Color, s: float) -> void:
+	var shell := skin(col)
+	var plate := skin(acc)
+	var skin_m := skin(col.lightened(0.3).lerp(acc, 0.3))
+	_ell(bob, shell, Vector3(0, s * 0.04, 0), Vector3(s * 0.3, s * 0.12, s * 0.4), Vector3.ZERO, 14)
+	_ell(bob, skin(col.lightened(0.6)), Vector3(0, -s * 0.03, 0), Vector3(s * 0.26, s * 0.06, s * 0.36), Vector3.ZERO, 10)
+	for r in 3:
+		var cols_n := 2 if r == 1 else 3
+		for c in cols_n:
+			var cx := (float(c) - (0.5 if r == 1 else 1.0)) * s * 0.16
+			_ell(bob, plate, Vector3(cx, s * 0.135 - absf(cx) * 0.25, (1.0 - r) * s * 0.17), Vector3(s * 0.065, s * 0.02, s * 0.065), Vector3.ZERO, 8)
+	head = Node3D.new()
+	head.position = Vector3(0, s * 0.03, s * 0.42)
+	bob.add_child(head)
+	_ell(head, skin_m, Vector3.ZERO, Vector3(s * 0.075, s * 0.065, s * 0.1), Vector3.ZERO, 10)
+	for sx: float in [-1.0, 1.0]:
+		_eye1(head, Vector3(sx * s * 0.06, s * 0.03, s * 0.06), s * 0.02)
+		var pv := Node3D.new()
+		pv.position = Vector3(sx * s * 0.25, 0, s * 0.18)
+		bob.add_child(pv)
+		_ell(pv, skin_m, Vector3(sx * s * 0.2, 0, 0), Vector3(s * 0.24, s * 0.02, s * 0.07), Vector3(0, sx * 0.5, 0), 8)
+		wings.append([pv, sx])
+		_ell(bob, skin_m, Vector3(sx * s * 0.2, 0, -s * 0.3), Vector3(s * 0.1, s * 0.015, s * 0.05), Vector3(0, -sx * 0.5, 0), 8)
+	_ell(bob, skin_m, Vector3(0, 0, -s * 0.42), Vector3(s * 0.03, s * 0.02, s * 0.07), Vector3.ZERO, 6)
+
+
+## Small reef fish: a tall flat body with bright bands, fins and a waving tail
+## ("fish_round": a round balloon fish)
+func _build_reef_fish(col: Color, acc: Color, s: float) -> void:
+	var body := skin(col)
+	var band := skin(acc)
+	var rnd := bool(sp.get("fish_round", false))
+	var bw := s * (0.17 if rnd else 0.07)
+	var bh := s * (0.17 if rnd else 0.14)
+	var bl := s * (0.22 if rnd else 0.3)
+	_ell(bob, body, Vector3.ZERO, Vector3(bw, bh, bl), Vector3.ZERO, 12)
+	if not rnd:
+		for i in 2:
+			_ell(bob, band, Vector3(0, 0, s * (0.1 - i * 0.16)), Vector3(bw * 1.04, bh * 1.03, s * 0.035), Vector3.ZERO, 10)
+		_ell(bob, band, Vector3(0, bh * 1.0, -s * 0.02), Vector3(s * 0.012, s * 0.1, s * 0.2), Vector3(-0.2, 0, 0), 8)
+	else:
+		for i in 6:
+			var a := TAU * i / 6.0
+			_ell(bob, band, Vector3(cos(a) * bw * 0.9, sin(a) * bh * 0.9, s * 0.04), Vector3(s * 0.02, s * 0.02, s * 0.02), Vector3.ZERO, 5)
+	for sx: float in [-1.0, 1.0]:
+		_eye1(bob, Vector3(sx * bw * 0.85, s * 0.04, bl * 0.65), s * 0.04)
+		var pv := Node3D.new()
+		pv.position = Vector3(sx * bw * 0.9, -s * 0.03, s * 0.08)
+		bob.add_child(pv)
+		_ell(pv, band, Vector3(sx * s * 0.05, 0, 0), Vector3(s * 0.06, s * 0.01, s * 0.05), Vector3(0, sx * 0.4, 0), 6)
+		wings.append([pv, sx])
+	tail = Node3D.new()
+	tail.position = Vector3(0, 0, -bl * 0.9)
+	bob.add_child(tail)
+	_ell(tail, band, Vector3(0, 0, -s * 0.08), Vector3(s * 0.015, s * 0.13, s * 0.11), Vector3.ZERO, 8)
+
+
 ## Extra movement of the special animals (ears, trunks, second heads, tails)
 func _animate_model(_delta: float) -> void:
 	match str(sp.get("model", "")):
@@ -885,6 +1332,20 @@ func _animate_model(_delta: float) -> void:
 				e.rotation.y = signf(e.position.x) * sin(t * 2.5) * 0.3
 			if tail:
 				tail.rotation.y = sin(t * (3.0 if str(sp["model"]) == "mer_cow" else 2.0)) * 0.45
+		"capybara":
+			_animate_capybara(_delta)
+		"beast":
+			for i in ears.size():
+				var e: Node3D = ears[i]
+				e.rotation.z = signf(e.position.x) * maxf(0.0, sin(t * 1.7 + i * 2.3)) * 0.35
+			if tail:
+				tail.rotation.y = sin(t * (6.0 if moving > 0.3 else 2.2)) * 0.45
+		"dolphin":
+			if tail:
+				tail.rotation.x = sin(t * 4.0) * 0.3
+		"reef_fish":
+			if tail:
+				tail.rotation.y = sin(t * 9.0) * 0.5
 		"odd_frog":
 			# the frill opens and closes; the throat sac pulses on its own (organs)
 			for e: Node3D in ears:
@@ -899,15 +1360,23 @@ func _animate_model(_delta: float) -> void:
 # ================================================================== riding
 ## Animals bigger than the explorer (60 cm) can be ridden (Q). Not sea animals, rooted ones or
 ## burrowers.
-const RIDE_SIZE := 0.45
+const RIDE_SIZE := 0.68               # (for the 90 cm explorer)
 var ridden := false
 var _seat := -1.0
 
 
 func rideable() -> bool:
+	if water_mount():
+		return true
 	if size < RIDE_SIZE or aquatic() or plan in ["jelly", "sessile"]:
 		return false
 	return not (loc in ["sessile", "burrow", "swim"])
+
+
+## Can it carry you across deep water (swimming)? Only some animals can (capybara, goose ...):
+## on foot you can't go deeper than your hips.
+func water_mount() -> bool:
+	return bool(sp.get("water_mount", false))
 
 
 ## Does it fly / float when ridden (Space up, C down)?
@@ -950,20 +1419,14 @@ func set_ridden(on: bool) -> void:
 
 ## "" if the player may pick it up, otherwise the reason why not
 func carry_reason() -> String:
-	if sp.has("carry_note"):
-		return str(sp["carry_note"])
-	if plan == "jelly":
-		return "Its stinging threads burn - better not touch it."
-	if (plan == "swimmer" or loc == "swim") and size > 0.6 * SCALE:
-		return "Too big and strong - it slips out of your hands."
-	if plan in ["flyer", "skimmer"] or loc == "wing":
-		return "It flutters away whenever you reach for it."
+	# any animal that is not bigger than you can be picked up (flying, swimming, crawling -
+	# all of them); only things rooted to the ground or hidden in it can't
 	if loc == "sessile":
 		return "It is rooted to the ground."
 	if loc == "burrow" and submerged > 0.5:
 		return "It is hiding under the ground."
-	if size > 0.85 * SCALE:
-		return "Far too big and heavy to carry."
+	if size > Explorer.HEIGHT:
+		return "Bigger than you - far too heavy to carry (you can ride it if it is big enough)."
 	return ""
 
 
@@ -1315,6 +1778,12 @@ func _water_fx(delta: float, how: String) -> void:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("wildlife", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	t += delta
 	if ridden:
 		# the rider steers (ExploreScreen._update_ride sets position, heading and pace)
@@ -1373,6 +1842,8 @@ func _process(delta: float) -> void:
 		"rest":
 			moving = move_toward(moving, 0.0, delta * 2.0)
 			idle_mode = "rest"
+	if world.flood and world.flood.busy() and how in ["walker", "hopper", "crawler", "tripod", "rest"]:
+		_in_flood(delta)
 	if dist2 < 30.0 * 30.0:
 		_water_fx(delta, how)
 	if custom_basis:
@@ -1411,6 +1882,9 @@ func _near(p: Vector3, dist: float) -> Vector3:
 
 func _walkable(p: Vector3) -> bool:
 	var h := world.terrain.height(p.normalized())
+	if bool(sp.get("amphibious", false)) and world.water_level > -900.0 and str(world.biome["water"]) == "ocean":
+		# (capybaras swim: shallow sea and lakes are fine, not the open deep sea)
+		return h > world.water_level - 3.0 and world.terrain.slope(p) < 0.45
 	if world.water_level > -900.0 and str(world.biome["water"]) == "ocean":
 		if bool(sp.get("sideways", false)):      # crabs stay on the beach
 			return h > world.water_level - 0.3 and h < world.water_level + 2.5
@@ -1421,8 +1895,20 @@ func _walkable(p: Vector3) -> bool:
 
 
 func _pick_target(radius: float) -> void:
-	# often walk to something to eat or drink nearby: a plant, a mineral crust, the shore
 	want_feed = false
+	if bool(sp.get("amphibious", false)):
+		var in_water := swim_k > 0.5
+		if rng.randf() < (0.55 if in_water else 0.22):
+			# swimmers head back to the shore; walkers go into the water for a while
+			for i in 14:
+				var p := _near(position, rng.randf_range(3.0, 14.0))
+				var hp := world.terrain.height(p.normalized())
+				var wet := world.swim_surface(p) > -INF and world.swim_surface(p) > world.radius + hp + size * 0.6
+				if wet != in_water and _walkable(p):
+					target = p
+					state = "move"
+					return
+	# often walk to something to eat or drink nearby: a plant, a mineral crust, the shore
 	if rng.randf() < 0.4:
 		var f := world.feed_near(home, radius + 6.0)
 		if f != Vector3.ZERO and _walkable(f):
@@ -1453,7 +1939,7 @@ func _ground(delta: float, pp: Vector3) -> void:
 			if state == "idle":
 				_face(to_player, delta)
 				timer = maxf(timer, 0.6)
-		elif d < lerpf(9.0, 4.0, bold) and state != "flee" and (world.player_speed() > lerpf(2.2, 4.5, bold) or d < lerpf(3.5, 1.5, bold)):
+		elif d < lerpf(9.0, 4.0, bold) and state != "flee" and (world.player_speed() > lerpf(4.2, 7.0, bold) or (d < lerpf(3.5, 1.5, bold) and not bool(sp.get("lazy", false)))):
 			var away := position - to_player.normalized() * 9.0
 			var p := world.ground_point(away)
 			if _walkable(p):
@@ -1470,6 +1956,9 @@ func _ground(delta: float, pp: Vector3) -> void:
 				if hop >= 1.0:
 					hop = 0.0
 			timer -= delta
+			# calm grazers lie down and graze for a long time before they move on
+			if timer <= 0.0 and bool(sp.get("lazy", false)) and idle_mode in ["rest", "graze"] and rng.randf() < 0.65:
+				timer = rng.randf_range(5.0, 14.0)
 			if timer <= 0.0:
 				_pick_target(12.0)
 		"move", "flee":
@@ -1511,6 +2000,19 @@ func _ground(delta: float, pp: Vector3) -> void:
 					moving = move_toward(moving, 1.0, delta * 3.0)
 					_face(dir, delta)
 	position = world.ground_point(position, lift)
+	if bool(sp.get("amphibious", false)):
+		# deep enough: it swims - only the top of the back and the head (eyes, ears, nostrils
+		# high up) stay above the water
+		var sr := world.swim_surface(position)
+		var gr := position.length()
+		var want_lift := 0.0
+		if sr > -INF and sr - gr > size * 0.42:
+			want_lift = sr - gr - size * 0.36
+		water_lift = lerpf(water_lift, want_lift, minf(1.0, delta * 3.0))
+		swim_k = move_toward(swim_k, 1.0 if want_lift > 0.0 else 0.0, delta * 2.0)
+		position += position.normalized() * water_lift
+		if swim_k > 0.5 and moving < 0.2:
+			idle_mode = "float"
 
 
 func _float(delta: float, pp: Vector3) -> void:
@@ -1625,12 +2127,30 @@ func _resting() -> bool:
 func _ecosystem(delta: float, pp: Vector3) -> void:
 	check_t -= delta
 	if leader and is_instance_valid(leader):
-		target = leader.position + swarm_off.rotated(leader.position.normalized(), t * 0.3)
-		if state != "flee":
-			state = "move"
+		var spot := leader.position + swarm_off.rotated(leader.position.normalized(), t * 0.3)
+		# (calm grazers only follow when the group has moved on: they stay put to graze / rest)
+		if not bool(sp.get("lazy", false)) or position.distance_to(spot) > maxf(size * 7.0, 2.5):
+			target = spot
+			if state != "flee":
+				state = "move"
 	if check_t > 0.0:
 		return
 	check_t = 0.5 + rng.randf() * 0.2
+	if plan in ["walker", "hopper", "crawler", "tripod"] or (plan == "xeno" and loc in ["legs", "radial", "crawl"]):
+		# a tsunami coming in, or standing in a flood: run for higher ground
+		var low := world.terrain.height(position.normalized()) < world.water_level + 6.0
+		var danger := world.water != null and world.water.tsunami_count() > 0 and low and world.water.tsunami_eta(position) < 35.0
+		if world.flood and world.flood.busy() and world.flood.depth_at(position) > size * 0.3 and not bool(sp.get("amphibious", false)):
+			danger = true
+		if danger and state != "flee":
+			_flee_uphill()
+			return
+		# capybaras in a bad storm: they keep close together, or go into the water
+		if bool(sp.get("amphibious", false)) and world.weather and float(world.weather.dark) > 0.6 and state == "idle" and rng.randf() < 0.15:
+			if leader and is_instance_valid(leader):
+				target = leader.position + swarm_off * 0.4
+				state = "move"
+				return
 	# a noise nearby (running, a splash, a landing, a blast): bold ones come to look, shy ones
 	# run, the rest stop and listen
 	var nz: Array = world.last_noise
@@ -1678,6 +2198,36 @@ func _ecosystem(delta: float, pp: Vector3) -> void:
 				target = a.position
 				state = "move"
 				return
+
+
+## Runs to the highest ground nearby (from a tsunami / a flood)
+func _flee_uphill() -> void:
+	var best := position
+	var best_h := world.terrain.height(position.normalized())
+	for i in 10:
+		var p := _near(position, rng.randf_range(8.0, 18.0))
+		var hp := world.terrain.height(p.normalized())
+		if hp > best_h and world.terrain.slope(p) < 0.45:
+			best_h = hp
+			best = p
+	target = best
+	state = "flee"
+	idle_mode = ""
+
+
+## In flood water: the current carries it along (amphibians swim with it)
+func _in_flood(delta: float) -> void:
+	var fd := world.flood.depth_at(position)
+	if fd < 0.03:
+		return
+	var fl := world.flood.flow_at(position)
+	var k := clampf(fd / maxf(size, 0.1), 0.1, 1.0) * (0.6 if bool(sp.get("amphibious", false)) else 0.9)
+	position = world.ground_point(position + fl * delta * k)
+	if bool(sp.get("amphibious", false)) or fd > size * 0.5:
+		var lift := maxf(0.0, fd - size * 0.36)
+		position += position.normalized() * lift
+		if not bool(sp.get("amphibious", false)):
+			bob.rotation.z = sin(t * 3.1) * 0.25          # (struggling in the water)
 
 
 ## A sea animal on land: it flops and slides back towards the nearest water
@@ -1770,7 +2320,7 @@ func _climb(delta: float, pp: Vector3) -> void:
 func _sessile(delta: float, pp: Vector3) -> void:
 	moving = 0.0
 	position = world.ground_point(home)
-	var core: Node3D = get_meta("core", null)
+	var core: Node3D = get_meta("core") if has_meta("core") else null
 	if core:
 		var shy := position.distance_to(pp) < 3.5
 		var want := 0.45 if shy else 1.0 + sin(t * 0.8) * 0.05
@@ -1881,7 +2431,7 @@ func _animate(delta: float) -> void:
 
 func _animate_xeno(delta: float) -> void:
 	var walk := t * speed * 7.0
-	var core: Node3D = get_meta("core", null)
+	var core: Node3D = get_meta("core") if has_meta("core") else null
 	# segmented bodies ripple from head to tail
 	for i in segs.size():
 		var sg: Node3D = segs[i]
@@ -1924,7 +2474,7 @@ func _animate_xeno(delta: float) -> void:
 	if blink_t < 0.0:
 		blink_t = rng.randf_range(2.0, 6.0)
 	# feeding: the mouth works while grazing
-	var mouth: Node3D = get_meta("mouth", null)
+	var mouth: Node3D = get_meta("mouth") if has_meta("mouth") else null
 	if mouth:
 		mouth.rotation.x = (sin(t * 6.0) * 0.25) if idle_mode == "graze" and moving < 0.3 else 0.0
 	if head and idle_mode == "graze" and moving < 0.3:
@@ -1936,3 +2486,186 @@ func _animate_xeno(delta: float) -> void:
 		idle_mode = ["look", "graze", "rest"][rng.randi() % 3]
 	elif moving > 0.5:
 		idle_mode = ""
+
+
+# ================================================================== fable beasts
+## Terrestrial-looking animals (fox, deer, lion, bear, goat ...) with one or two strange,
+## fable-like features that fit their planet: crystal antlers, a mane of leaves, mushrooms on
+## the back, a tail of embers, glowing stripes. Built from the species' "beast" recipe:
+##   len / girth / leg / neck / head / snout   body proportions (times the size)
+##   ears: pointy | round | long | tufted      tail: brush | thin | stub | fan | flame
+##   horns: none | antlers | ram | unicorn | crystal | coral | twin
+##   back: none | spikes | moss | mushrooms | crystals | plates | shag
+##   mane: a colour (fur of that colour around the neck) or "leaves"
+##   marks: glowing stripes ("glow" colour), eye_glow, tusks, feet: hoof | paw
+func _build_beast(col: Color, acc: Color, s: float) -> void:
+	var b: Dictionary = sp.get("beast", {})
+	var L := float(b.get("leg", 0.26)) * s
+	var g := float(b.get("girth", 0.15)) * s
+	var bl := float(b.get("len", 0.32)) * s
+	var fur := _fur_mat(col)
+	var fur2 := _fur_mat(acc)
+	var glow_c := Color(b.get("glow", acc))
+	var glow := WorldProps.std(glow_c, 0.3, 0.0, glow_c, 2.6)
+	var horn_c := Color(b.get("horn", "#e6dcc4"))
+	var horn := _plain_mat("beast_horn_" + horn_c.to_html(false), horn_c, 0.45)
+	if bool(b.get("horn_glow", false)):
+		horn = WorldProps.std(horn_c, 0.15, 0.2, horn_c, 1.8)
+	var dark := _plain_mat("beast_dark", Color("#1e1a18"), 0.5)
+	var by := L + g * 0.75
+	# ---- body: chest, belly and rump melt into one shape
+	_ell(bob, fur, Vector3(0, by, 0), Vector3(g, g * 0.95, bl), Vector3.ZERO, 18)
+	_ell(bob, fur, Vector3(0, by + g * 0.08, bl * 0.5), Vector3(g * 1.06, g * 1.08, bl * 0.55), Vector3(0.1, 0, 0), 16)
+	_ell(bob, fur, Vector3(0, by + g * 0.05, -bl * 0.55), Vector3(g * 1.0, g * 1.0, bl * 0.5), Vector3.ZERO, 16)
+	# ---- legs: upper and lower part, hooves or paws
+	var hoof := str(b.get("feet", "paw")) == "hoof"
+	for i in 2:
+		for sx: float in [-1.0, 1.0]:
+			var front := i == 0
+			var pv := Node3D.new()
+			var hy := by - g * 0.35
+			pv.position = Vector3(sx * g * 0.58, hy, bl * (0.62 if front else -0.6))
+			bob.add_child(pv)
+			var knee := Vector3(0, -hy * 0.5, (-0.04 if front else 0.05) * s)
+			var foot := Vector3(0, -hy + s * 0.025, 0)
+			_seg(pv, fur, Vector3(0, g * 0.25, 0), knee, g * (0.42 if front else 0.5), g * 0.22, 10)
+			_seg(pv, fur, knee, foot, g * 0.22, g * 0.15, 8)
+			if hoof:
+				_seg(pv, dark, foot + Vector3(0, s * 0.03, 0), foot - Vector3(0, s * 0.02, 0), g * 0.16, g * 0.19, 8)
+			else:
+				_ell(pv, fur, foot + Vector3(0, 0, g * 0.08), Vector3(g * 0.2, g * 0.13, g * 0.26), Vector3.ZERO, 10)
+			legs.append([pv, i * PI + (0.0 if sx < 0.0 else PI)])
+	# ---- neck and head
+	var nk := float(b.get("neck", 0.45))
+	var nl := float(b.get("neck_len", 0.2)) * s
+	var base := Vector3(0, by + g * 0.25, bl * 0.85)
+	var top := base + Vector3(0, nk, 1.0 - nk * 0.6).normalized() * nl
+	_seg(bob, fur, base, top, g * 0.62, g * 0.42, 12)
+	var hr := float(b.get("head", 0.095)) * s
+	head = Node3D.new()
+	head.position = top
+	bob.add_child(head)
+	_ell(head, fur, Vector3(0, 0, 0), Vector3(hr, hr * 0.92, hr * 1.1), Vector3.ZERO, 16)
+	var sn := float(b.get("snout", 0.1)) * s
+	_seg(head, fur, Vector3(0, -hr * 0.12, hr * 0.5), Vector3(0, -hr * 0.3, hr * 0.6 + sn), hr * 0.62, hr * 0.38, 12)
+	_ell(head, dark, Vector3(0, -hr * 0.24, hr * 0.62 + sn), Vector3(hr * 0.24, hr * 0.17, hr * 0.12), Vector3.ZERO, 10)
+	var eg: Color = Color(b.get("eye_glow", "#00000000"))
+	for sx: float in [-1.0, 1.0]:
+		_eye1(head, Vector3(sx * hr * 0.62, hr * 0.28, hr * 0.62), hr * 0.17, eg)
+	if bool(b.get("tusks", false)):
+		for sx: float in [-1.0, 1.0]:
+			_tube(head, horn, Vector3(sx * hr * 0.35, -hr * 0.45, hr * 0.5 + sn * 0.7), Vector3(sx * hr * 0.55, hr * 0.15, hr * 0.7 + sn), Vector3(sx * hr * 0.2, -hr * 0.2, 0), hr * 0.12, hr * 0.03, 6)
+	# ---- ears
+	var et := str(b.get("ears", "pointy"))
+	for sx: float in [-1.0, 1.0]:
+		var ep := Node3D.new()
+		ep.position = Vector3(sx * hr * 0.55, hr * 0.7, -hr * 0.25)
+		head.add_child(ep)
+		ears.append(ep)
+		match et:
+			"round":
+				_ell(ep, fur, Vector3(sx * hr * 0.05, hr * 0.15, 0), Vector3(hr * 0.3, hr * 0.3, hr * 0.1), Vector3(0, sx * 0.3, 0), 10)
+			"long":
+				_seg(ep, fur, Vector3.ZERO, Vector3(sx * hr * 0.35, hr * 1.7, -hr * 0.5), hr * 0.24, hr * 0.12, 8)
+			"tufted":
+				_seg(ep, fur, Vector3.ZERO, Vector3(sx * hr * 0.25, hr * 0.85, -hr * 0.1), hr * 0.27, hr * 0.04, 6)
+				_seg(ep, fur2, Vector3(sx * hr * 0.25, hr * 0.8, -hr * 0.1), Vector3(sx * hr * 0.3, hr * 1.25, -hr * 0.12), hr * 0.05, hr * 0.01, 5)
+			_:
+				_seg(ep, fur, Vector3.ZERO, Vector3(sx * hr * 0.25, hr * 0.85, -hr * 0.1), hr * 0.27, hr * 0.03, 6)
+	# ---- horns / antlers
+	var ht := str(b.get("horns", "none"))
+	var hm: Material = glow if ht in ["crystal", "coral"] else horn
+	for sx: float in [-1.0, 1.0]:
+		var hb := Vector3(sx * hr * 0.35, hr * 0.8, hr * 0.05)
+		match ht:
+			"antlers", "coral":
+				var tip := hb + Vector3(sx * hr * 1.1, hr * 2.4, -hr * 0.9)
+				_tube(head, hm, hb, tip, Vector3(sx * hr * 0.5, 0, hr * 0.3), hr * 0.13, hr * 0.05, 6)
+				for k in 3:
+					var f := 0.35 + k * 0.22
+					var at := hb.lerp(tip, f) + Vector3(sx * hr * 0.15, 0, 0)
+					_seg(head, hm, at, at + Vector3(sx * hr * 0.2, hr * (0.8 - k * 0.15), hr * (0.5 if k % 2 == 0 else -0.2)), hr * 0.07, hr * 0.025, 5)
+			"ram":
+				var prev := hb
+				for k in 7:
+					var a := k * 0.75
+					var nxt := hb + Vector3(sx * (hr * 0.35 + k * hr * 0.12), hr * 0.45 * sin(a), -hr * 0.55 * (1.0 - cos(a)) + hr * 0.15 * k * 0.2)
+					_seg(head, hm, prev, nxt, hr * (0.24 - k * 0.025), hr * (0.22 - k * 0.025), 7)
+					prev = nxt
+			"twin":
+				_tube(head, hm, hb, hb + Vector3(sx * hr * 0.4, hr * 1.4, -hr * 0.7), Vector3(0, 0, hr * 0.4), hr * 0.12, hr * 0.02, 6)
+			"crystal":
+				for k in 3:
+					var cb := hb + Vector3(sx * hr * 0.1 * k, 0, -hr * 0.25 * k)
+					_seg(head, hm, cb, cb + Vector3(sx * hr * (0.3 + 0.2 * k), hr * (1.6 - 0.35 * k), -hr * 0.3), hr * 0.16, hr * 0.01, 4)
+	if ht == "unicorn":
+		_seg(head, glow, Vector3(0, hr * 0.75, hr * 0.45), Vector3(0, hr * 2.4, hr * 1.2), hr * 0.13, hr * 0.01, 6)
+	# ---- mane: fur of another colour, or leaves, around neck and head
+	var mane := str(b.get("mane", ""))
+	if mane != "":
+		var mm: Material = fur2
+		if mane == "leaves":
+			mm = _plain_mat("beast_leaf", Color("#3f8a2e"), 0.6)
+		for k in 9:
+			var a := (k / 8.0 - 0.5) * PI * 1.5
+			var mp := top + Vector3(sin(a) * hr * 1.15, cos(a) * hr * 0.9 + hr * 0.2, -hr * 0.55)
+			if mane == "leaves":
+				_ell(bob, mm, mp, Vector3(hr * 0.42, hr * 0.12, hr * 0.7), Vector3(-0.6, 0, a), 8)
+			else:
+				_ell(bob, mm, mp, Vector3(hr * 0.55, hr * 0.55, hr * 0.6), Vector3.ZERO, 10)
+		_ell(bob, mm, base.lerp(top, 0.4) + Vector3(0, g * 0.25, -g * 0.1), Vector3(g * 0.78, g * 0.8, g * 0.7), Vector3.ZERO, 12)
+	# ---- the back
+	match str(b.get("back", "none")):
+		"spikes", "crystals", "plates":
+			var bk := str(b.get("back", ""))
+			var bm: Material = glow if bk == "crystals" else horn
+			for k in 6:
+				var z := bl * (0.7 - k * 0.27)
+				var ph := Vector3(0, by + g * 0.9, z)
+				if bk == "plates":
+					_ell(bob, bm, ph + Vector3(0, g * 0.25, 0), Vector3(g * 0.08, g * 0.45, g * 0.4), Vector3.ZERO, 6)
+				else:
+					_seg(bob, bm, ph, ph + Vector3(rng.randf_range(-0.2, 0.2) * g, g * (0.7 + 0.25 * sin(k * 1.7)), -g * 0.2), g * 0.2, g * 0.015, 4 if bk == "crystals" else 5)
+		"moss":
+			var moss := _plain_mat("beast_moss", Color("#4e7a2c"), 0.95)
+			for k in 7:
+				var z := bl * rng.randf_range(-0.9, 0.9)
+				_ell(bob, moss, Vector3(rng.randf_range(-0.4, 0.4) * g, by + g * 0.82, z), Vector3(g * 0.45, g * 0.2, g * 0.5), Vector3.ZERO, 8)
+		"mushrooms":
+			var stem := _plain_mat("beast_stem", Color("#e8e0d0"), 0.7)
+			for k in 5:
+				var p := Vector3(rng.randf_range(-0.45, 0.45) * g, by + g * 0.85, bl * rng.randf_range(-0.8, 0.7))
+				var hgt := g * rng.randf_range(0.35, 0.8)
+				_seg(bob, stem, p, p + Vector3(0, hgt, 0), g * 0.07, g * 0.06, 6)
+				_ell(bob, glow, p + Vector3(0, hgt, 0), Vector3(g * 0.3, g * 0.13, g * 0.3), Vector3.ZERO, 10)
+		"shag":
+			for k in 10:
+				var a := (k % 5) / 4.0 * 2.0 - 1.0
+				var sx2 := -1.0 if k < 5 else 1.0
+				_ell(bob, fur, Vector3(sx2 * g * 0.85, by - g * 0.55, a * bl * 0.8), Vector3(g * 0.22, g * 0.6, g * 0.3), Vector3(0, 0, sx2 * 0.15), 8)
+	# ---- glowing stripes across the flanks
+	var marks := int(b.get("marks", 0))
+	for k in marks:
+		var z := bl * (0.75 - 1.5 * k / maxf(1.0, marks - 1.0))
+		for sx: float in [-1.0, 1.0]:
+			_ell(bob, glow, Vector3(sx * g * 0.93, by + g * 0.2, z), Vector3(g * 0.08, g * 0.55, g * 0.12), Vector3(0.35, 0, sx * 0.25), 6)
+	# ---- tail
+	tail = Node3D.new()
+	tail.position = Vector3(0, by + g * 0.35, -bl * 1.02)
+	bob.add_child(tail)
+	match str(b.get("tail", "thin")):
+		"brush":
+			_ell(tail, fur, Vector3(0, -g * 0.1, -bl * 0.55), Vector3(g * 0.42, g * 0.42, bl * 0.6), Vector3(0.5, 0, 0), 12)
+			_ell(tail, fur2, Vector3(0, -g * 0.45, -bl * 1.05), Vector3(g * 0.3, g * 0.3, bl * 0.2), Vector3(0.5, 0, 0), 10)
+		"stub":
+			_ell(tail, fur, Vector3(0, 0, -g * 0.15), Vector3(g * 0.25, g * 0.22, g * 0.25), Vector3.ZERO, 8)
+		"fan":
+			for k in 7:
+				var a := (k / 6.0 - 0.5) * 1.8
+				_ell(tail, fur2, Vector3(sin(a) * g * 0.8, cos(a) * g * 0.8, -g * 0.3), Vector3(g * 0.2, g * 0.7, g * 0.05), Vector3(0, 0, -a), 8)
+		"flame":
+			for k in 4:
+				_seg(tail, glow, Vector3(0, 0, -k * g * 0.3), Vector3(rng.randf_range(-0.3, 0.3) * g, g * (0.6 - k * 0.1), -k * g * 0.3 - g * 0.5), g * (0.28 - k * 0.04), g * 0.01, 6)
+		_:
+			_tube(tail, fur, Vector3.ZERO, Vector3(0, -L * 0.7, -bl * 0.6), Vector3(0, -L * 0.1, -bl * 0.2), g * 0.12, g * 0.07, 6)
+			_ell(tail, fur2, Vector3(0, -L * 0.72, -bl * 0.62), Vector3(g * 0.16, g * 0.3, g * 0.16), Vector3.ZERO, 8)

@@ -87,6 +87,12 @@ func update_viewer(p: Vector3) -> void:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("terrain_lod", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	if terrain == null or not primed:
 		return
 	tick -= delta
@@ -123,7 +129,7 @@ func _plan() -> void:
 ## A little work every frame, measured by time (not by count), so a slow computer never stalls:
 ## first the chunk's heights (row by row), then its vertices and colours (row by row - the
 ## colours are the expensive part), then the mesh itself
-const WORK_US := 3500           # µs per frame for the ground
+const WORK_US := 2800           # µs per frame for the ground
 
 
 func _work() -> void:
@@ -206,10 +212,12 @@ func _mesh_begin(ci: int, n: int, hs: PackedFloat32Array, given := PackedVector3
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
+	var uvs := PackedVector2Array()
 	verts.resize(n1 * n1)
 	norms.resize(n1 * n1)
 	cols.resize(n1 * n1)
-	return {"n": n, "hs": hs, "pos": pos, "verts": verts, "norms": norms, "cols": cols, "row": 0}
+	uvs.resize(n1 * n1)
+	return {"n": n, "hs": hs, "pos": pos, "verts": verts, "norms": norms, "cols": cols, "uvs": uvs, "row": 0}
 
 
 ## One row of vertices: position, normal, colour
@@ -223,10 +231,12 @@ func _mesh_row(mb: Dictionary) -> void:
 	var verts: PackedVector3Array = mb["verts"]
 	var norms: PackedVector3Array = mb["norms"]
 	var cols: PackedColorArray = mb["cols"]
+	var uvs: PackedVector2Array = mb["uvs"]
 	# drop the dictionary's references first, so writing below doesn't copy the whole arrays
 	mb["verts"] = null
 	mb["norms"] = null
 	mb["cols"] = null
+	mb["uvs"] = null
 	for gi in n1:
 		var k := (row + 1) * g + gi + 1
 		var p := pos[k]
@@ -240,10 +250,13 @@ func _mesh_row(mb: Dictionary) -> void:
 		verts[o] = p
 		norms[o] = nrm
 		cols[o] = terrain.vertex_color(d, hs[k], 1.0 - nrm.dot(d))
+		# (UV.y = 1: a dry hollow below sea level - a crater the sea can't reach - no sea look)
+		uvs[o] = Vector2(0.0, 1.0 if terrain.dry_hollow(d, hs[k]) else 0.0)
 	# (packed arrays are copied on assignment: put them back)
 	mb["verts"] = verts
 	mb["norms"] = norms
 	mb["cols"] = cols
+	mb["uvs"] = uvs
 	mb["row"] = row + 1
 
 
@@ -259,6 +272,7 @@ func _mesh_end(ci: int, level: int, mb: Dictionary) -> void:
 	var verts: PackedVector3Array = mb["verts"]
 	var norms: PackedVector3Array = mb["norms"]
 	var cols: PackedColorArray = mb["cols"]
+	var uvs: PackedVector2Array = mb["uvs"]
 	# the triangle list only depends on the detail level: made once, then reused
 	var idx := _indices(n)
 	# skirts: a strip hanging down along every edge, hides cracks between different detail levels
@@ -270,11 +284,13 @@ func _mesh_end(ci: int, level: int, mb: Dictionary) -> void:
 			verts.append(p2 - p2.normalized() * skirt)
 			norms.append(norms[vi])
 			cols.append(cols[vi].darkened(0.2))
+			uvs.append(uvs[vi])
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = verts
 	arr[Mesh.ARRAY_NORMAL] = norms
 	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_TEX_UV] = uvs
 	arr[Mesh.ARRAY_INDEX] = idx
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
@@ -353,9 +369,17 @@ func refresh(dir: Vector3, reach: float) -> void:
 			if ang < best:
 				best = ang
 				nearest = ci
-	# the chunk with the impact: a quick medium-detail rebuild at once (~10 ms), so the hole is
-	# there right away; the fine version follows over the next frames
-	if nearest >= 0 and not bool(chunks[nearest].get("queued", false)):
+	# every drawn chunk the crater reaches is rebuilt at once (at least medium detail), so the
+	# drawn ground - which walking and the capsule stand on - and the height function agree from
+	# the first frame; the fine version follows over the next frames
+	for ci2 in chunks.size():
+		var ch2: Dictionary = chunks[ci2]
+		if not bool(ch2.get("crater", false)) or not bool(ch2["dirty"]) or int(ch2["level"]) < 0:
+			continue
+		var c2: Vector3 = ch2["centre"]
+		if c2.normalized().angle_to(dir.normalized()) * terrain.radius < size_m * 0.75 + reach:
+			_build_now(ci2, clampi(int(ch2["level"]), 2, 3))
+	if nearest >= 0 and int(chunks[nearest]["level"]) < 0:
 		_build_now(nearest, 2)
 	tick = 0.0
 

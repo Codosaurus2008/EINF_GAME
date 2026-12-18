@@ -131,6 +131,12 @@ func _rebuild(c: Array) -> void:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("ice_scratches", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	t += delta
 	mat.set_shader_parameter("now", t)
 	# chunks that have completely faded are removed

@@ -14,12 +14,12 @@ const ALL := {
 		"radius": 80.0, "temp": "-210 °C", "gravity": 3.2, "sound": "pebble",
 		"sky": "stars", "sky_top": Color("#02030a"), "sky_horizon": Color("#1a1c2a"), "ground_horizon": Color("#0d0d12"),
 		"sun_color": Color("#f4f1ff"), "sun_energy": 1.25, "sun_elev": 24.0, "sun_size": 2.5,
-		"ambient": Color("#5a6080"), "ambient_energy": 0.55, "fog": Color("#191b26"), "fog_density": 0.0045,
+		"ambient": Color("#6a7090"), "ambient_energy": 0.75, "fog": Color("#191b26"), "fog_density": 0.0045,
 		"terrain": {"mountains": 7.0, "zones": [[Color("#5a3428"), Color("#9a5a3a"), Color("#3a2620")], [Color("#34403e"), Color("#5e7a70"), Color("#28302e")]], "amp": 5.0, "freq": 0.018, "ridged": false, "craters": 14, "rim": 26.0,
 			"low": Color("#4a4540"), "high": Color("#8a8076"), "steep": Color("#36322e"), "detail": 0.35},
 		"water": "", "water_level": -999.0,
 		"particles": "dust", "sky_body": ["glacia", Vector3(-0.45, 0.32, -0.83), 0.09],
-		"props": [["lithophyte", 30], ["wire_shrub", 40], ["cliff", 5], ["cave", 3], ["boulder", 70], ["debris", 26], ["mineral", 12], ["floater_rock", 9], ["pebbles", 140]],
+		"props": [["lithophyte", 30], ["wire_shrub", 40], ["cliff", 5], ["cave", 3], ["boulder", 70], ["debris", 26], ["mineral", 12], ["pebbles", 140]],
 		"ground": [["pebbles", 0.5, Color("#7a6e62")], ["stones", 0.08, Color("#6b625a")], ["gravel", 0.25, Color("#6b625a")], ["lichen", 0.15, Color("#a89a78")], ["hardy_sprout", 0.35, Color(0.85, 1.0, 0.6)], ["crack_moss", 0.4, Color("#8a9a60")], ["scrap", 0.03]],
 		"cover": [["pebbles", 900, 1400, Color("#7a6e62")], ["gravel", 500, 900, Color("#6b625a")], ["lichen", 220, 380, Color("#a89a78")], ["scrap", 70, 150]],
 		"wildlife": [["gravel_grazer", 3], ["dust_skipper", 4], ["scuttlemite", 5], ["drift_bladder", 3], ["lithodisc", 2], ["tumblesac", 2], ["grit_mite", 7], ["stalk_watcher", 3], ["crater_maw", 1], ["vault_strider", 2]],
@@ -51,8 +51,8 @@ const ALL := {
 	"mycelia": {
 		"radius": 105.0, "temp": "6 °C", "gravity": 8.5, "sound": "mycelia",
 		"sky": "procedural", "sky_top": Color("#1d1030"), "sky_horizon": Color("#5b3a6e"), "ground_horizon": Color("#2a1a33"),
-		"sun_color": Color("#d8c0ff"), "sun_energy": 0.55, "sun_elev": 30.0, "sun_size": 3.8,
-		"ambient": Color("#7a5aa8"), "ambient_energy": 0.75, "fog": Color("#3c2a4c"), "fog_density": 0.03,
+		"sun_color": Color("#e0d0f0"), "sun_energy": 0.85, "sun_elev": 30.0, "sun_size": 3.8,
+		"ambient": Color("#8a7aa0"), "ambient_energy": 0.85, "fog": Color("#4c405a"), "fog_density": 0.022,
 		"terrain": {"valley": {"dist": 70.0, "len": 220.0, "width": 18.0, "depth": 28.0}, "mountains": 9.0, "zones": [[Color("#163f44"), Color("#2f8a80"), Color("#10282c")], [Color("#5a1f4e"), Color("#a8488a"), Color("#30122c")], [Color("#5a3a12"), Color("#a07a2a"), Color("#32200c")], [Color("#1a1838"), Color("#3a3a7a"), Color("#100f24")]], "amp": 7.0, "freq": 0.02, "ridged": false, "craters": 0, "rim": 24.0,
 			"low": Color("#3b2d3a"), "high": Color("#5a4660"), "steep": Color("#2a2030"), "detail": 0.3},
 		"water": "", "water_level": -999.0,
@@ -74,19 +74,19 @@ const ALL := {
 	},
 	"aquora": {
 		"radius": 125.0, "temp": "21 °C", "gravity": 9.4, "sound": "aquora",
-		"sky": "procedural", "sky_top": Color("#2f78d8"), "sky_horizon": Color("#bfe9ff"), "ground_horizon": Color("#2a6f9a"),
+		"sky": "procedural", "sky_top": Color("#2f78d8"), "sky_horizon": Color("#bfe9ff"), "ground_horizon": Color("#1d5578"),
 		"sun_color": Color("#fff6e0"), "sun_energy": 1.25, "sun_elev": 42.0, "sun_size": 4.5,
 		"ambient": Color("#9fd2ff"), "ambient_energy": 0.7, "fog": Color("#a9d8f2"), "fog_density": 0.005,
-		"terrain": {"mountains": 12.0, "zones": [[Color("#f4e2b0"), Color("#8aa83a"), Color("#8a5a40")], [Color("#e8d0c8"), Color("#2f7a4a"), Color("#5a5a60")]], "amp": 13.0, "freq": 0.016, "ridged": false, "craters": 0, "rim": -10.0, "island": true,
-			"low": Color("#e8d6a0"), "high": Color("#4f9a4a"), "steep": Color("#7a7060"), "detail": 0.2},
+		"terrain": {"mountains": 0.0, "zones": [[Color("#b8a47a"), Color("#6a8040"), Color("#7a5a44")], [Color("#b0a08a"), Color("#43663f"), Color("#5a5a60")]], "amp": 3.5, "freq": 0.016, "ridged": false, "craters": 0, "rim": -10.0, "island": true, "home_island": true, "sea_bias": 7.0, "land_k": 0.12, "rough": 0.06, "landing_above": 0.9,
+			"low": Color("#b4a07a"), "high": Color("#557a3e"), "steep": Color("#7a7060"), "detail": 0.2},
 		"water": "ocean", "water_level": 0.0,
 		"particles": "spray", "sky_body": ["verdis", Vector3(-0.7, 0.25, -0.66), 0.07],
-		"props": [["mangrove", 18], ["palm_hd", 16], ["cliff", 5], ["cave", 2], ["palm", 10], ["reef_rock", 50], ["sea_fan", 20], ["tube_sponge", 25], ["beach_rock", 36], ["coral", 20],
+		"props": [["mangrove", 18], ["palm_hd", 16], ["cliff", 2], ["cave", 1], ["palm", 10], ["reef_rock", 50], ["sea_fan", 20], ["tube_sponge", 25], ["beach_rock", 36], ["coral", 20],
 			["aq_fan", 45], ["aq_kelp", 55], ["aq_anemone", 50], ["aq_spiral", 35], ["aq_bubble", 50], ["aq_tree", 18],
 			["aq_pillar", 22], ["aq_vent", 10], ["driftwood", 10], ["lake_log", 4], ["bank_rock", 12]],
-		"ground": [["grass", 1.0, Color(1.0, 1.05, 0.9)], ["tall_grass", 0.15, Color(0.95, 1.1, 0.85)], ["beach_grass", 0.5], ["shells", 0.15], ["wet_stones", 0.12, Color("#8a8070")], ["flowers", 0.08, Color("#ff8fb0")], ["bush", 0.03, Color(0.9, 1.1, 0.9)], ["seaweed", 0.25], ["seagrass", 0.6, Color(0.7, 1.1, 0.7)], ["pebbles", 0.25, Color("#b8a888")], ["bed_stones", 1.0, Color("#7a7a74")], ["bed_pebbles", 0.8, Color("#8a8478")], ["reeds", 0.5, Color.WHITE], ["lily_pads", 0.35, Color.WHITE], ["lake_weed", 0.25, Color(1.0, 1.1, 0.8)], ["sea_leafweed", 0.06, Color(1.0, 1.1, 0.8)], ["sea_stones", 0.06, Color("#7a7468")]],
+		"ground": [["turf", 2.0, Color(1.0, 1.05, 0.9)], ["grass", 1.6, Color(1.0, 1.05, 0.9)], ["tall_grass", 0.35, Color(0.95, 1.1, 0.85)], ["beach_grass", 0.8], ["shells", 0.15], ["wet_stones", 0.12, Color("#8a8070")], ["flowers", 0.22, Color("#ff8fb0")], ["bush", 0.08, Color(0.9, 1.1, 0.9)], ["fern", 0.2, Color(0.95, 1.05, 0.9)], ["broad_grass", 0.4, Color(0.95, 1.05, 0.85)], ["moss", 0.25, Color(0.8, 1.0, 0.7)], ["seaweed", 0.25], ["seagrass", 0.6, Color(0.7, 1.1, 0.7)], ["pebbles", 0.25, Color("#b8a888")], ["bed_stones", 1.0, Color("#7a7a74")], ["bed_pebbles", 0.8, Color("#8a8478")], ["reeds", 0.5, Color.WHITE], ["lily_pads", 0.35, Color.WHITE], ["lake_weed", 0.25, Color(1.0, 1.1, 0.8)], ["sea_leafweed", 0.06, Color(1.0, 1.1, 0.8)], ["sea_stones", 0.06, Color("#7a7468")]],
 		"cover": [["pebbles", 700, 1000, Color("#b8a888")], ["twigs", 150, 200, Color("#8a6a4a")], ["grass", 600, 1000, Color(1.0, 1.05, 0.9)], ["beach_grass", 300, 600], ["shells", 200, 300], ["seaweed", 250, 600], ["flower", 80, 120]], "mist": Color(0.85, 0.95, 1.0, 0.1),
-		"wildlife": [["reef_crab", 4], ["sky_ray", 3], ["lantern_jelly", 4], ["tidehopper", 4], ["ribbonfin", 2], ["pulse_bell", 2], ["tide_strider", 2], ["sandshell", 5], ["spray_clinger", 2], ["deep_lantern", 1]],
+		"wildlife": [["reef_crab", 2], ["sky_ray", 6], ["lantern_jelly", 6], ["tidehopper", 2], ["ribbonfin", 4], ["pulse_bell", 4], ["tide_strider", 1], ["sandshell", 2], ["spray_clinger", 1], ["deep_lantern", 2]],
 		"objects": ["tide_pool", "pearl_shell"],
 	},
 	"verdis": {
@@ -95,7 +95,7 @@ const ALL := {
 		"sun_color": Color("#fff1c4"), "sun_energy": 1.25, "sun_elev": 55.0, "sun_size": 5.5,
 		"ambient": Color("#b8cf9a"), "ambient_energy": 0.65, "fog": Color("#c8d4b0"), "fog_density": 0.009,
 		# colour zones: 0 jungle (main), 1 golden savanna, 2 red-earth savanna, 3 lush tropical forest
-		"terrain": {"mountains": 14.0, "zones": [[Color("#b8954a"), Color("#d0b062"), Color("#8a6a3e")], [Color("#a8723a"), Color("#c09048"), Color("#7a4a2a")], [Color("#245a1e"), Color("#3a7a28"), Color("#3e3020")]], "amp": 9.0, "freq": 0.017, "ridged": false, "craters": 0, "rim": 28.0, "flat_zones": [1, 2], "rainforest": {"dist": 80.0, "r": 45.0},
+		"terrain": {"mountains": 14.0, "zones": [[Color("#4e5a2e"), Color("#66703a"), Color("#5a4630")], [Color("#a8844a"), Color("#bfa060"), Color("#7a5a36")], [Color("#9a6a3e"), Color("#b08050"), Color("#6a4630")], [Color("#34502a"), Color("#46602e"), Color("#3e3424")]], "amp": 9.0, "freq": 0.017, "ridged": false, "craters": 0, "rim": 28.0, "flat_zones": [1, 2], "rainforest": {"dist": 80.0, "r": 60.0},
 			"low": Color("#2f5a22"), "high": Color("#4b7a2c"), "steep": Color("#4a3a26"), "detail": 0.3},
 		"savanna_zones": [1, 2],
 		"water": "", "water_level": -999.0,
@@ -107,14 +107,14 @@ const ALL := {
 			["termite_mound", 22, [1, 2]], ["savanna_rock", 12, [1, 2]], ["lake_log", 6], ["bank_rock", 18],
 			# the dense rainforest (one region): giant trees, palms, tree ferns, shrubs, mossy rocks
 			# (drawn instanced, so it can be really dense)
-			["jungle_tree_hd", 48, ["rain"]], ["palm_tree", 28, ["rain"]], ["tree_fern", 75, ["rain"]], ["jungle_shrub", 320, ["rain"]],
-			["vine_plant", 90, ["rain"]], ["bulb_plant", 55, ["rain"]], ["mossy_rock", 28, ["rain"]], ["thorn_bush", 90, ["rain"]]],
+			["jungle_tree_hd", 48, ["rain"]], ["palm_tree", 28, ["rain"]], ["tree_fern", 75, ["rain"]], ["jungle_shrub", 220, ["rain"]],
+			["vine_plant", 90, ["rain"]], ["bulb_plant", 55, ["rain"]], ["mossy_rock", 28, ["rain"]], ["thorn_bush", 50, ["rain"]]],
 		"palettes": [{}, {"leaf": [Color(1.1, 1.2, 0.85), Color(1.2, 1.25, 0.8)], "rock": [Color("#9a8a78")]},
 			{"leaf": [Color(1.35, 1.2, 0.6), Color(1.25, 1.2, 0.7)], "rock": [Color("#a07a5a")]}, {}],
 		# [kind, per m², tint, only in these zones]
-		"ground": [["grass", 1.2, Color.WHITE, [0, 3]], ["big_leaf", 0.12, Color(0.95, 1.05, 0.9), [0, 3]], ["tall_grass", 0.25, Color(0.95, 1.08, 0.85), [0, 3]], ["broad_grass", 0.3, Color(0.85, 1.05, 0.75), [0, 3]], ["fern", 0.14, Color.WHITE, [0, 3]], ["bush", 0.05, Color.WHITE, [0, 3]],
-			["flowers", 0.1, Color("#ff6fb7"), [0, 3]], ["flower", 0.08, Color.WHITE, [0, 3]], ["moss", 0.25, Color(0.7, 1.0, 0.55), [0, 3]], ["leaf_litter", 0.15, Color.WHITE, [0, 3]], ["mini_mushroom", 0.03, Color("#d0a060"), [0, 3]],
-			["savanna_grass", 1.1, Color.WHITE, [1, 2]], ["dry_tuft", 0.3, Color.WHITE, [1, 2]], ["green_tuft", 0.1, Color.WHITE, [1, 2]], ["red_earth", 0.12, Color("#b0603a"), [2]],
+		"ground": [["turf", 2.2, Color.WHITE, [0, 3]], ["turf", 1.8, Color(1.25, 1.05, 0.6), [1, 2]], ["grass", 1.8, Color.WHITE, [0, 3]], ["big_leaf", 0.3, Color(0.95, 1.05, 0.9), [0, 3]], ["tall_grass", 0.45, Color(0.95, 1.08, 0.85), [0, 3]], ["broad_grass", 0.6, Color(0.85, 1.05, 0.75), [0, 3]], ["fern", 0.35, Color.WHITE, [0, 3]], ["bush", 0.1, Color.WHITE, [0, 3]],
+			["flowers", 0.1, Color("#ff6fb7"), [0, 3]], ["flower", 0.08, Color.WHITE, [0, 3]], ["moss", 0.5, Color(0.7, 1.0, 0.55), [0, 3]], ["leaf_litter", 0.35, Color.WHITE, [0, 3]], ["mini_mushroom", 0.03, Color("#d0a060"), [0, 3]],
+			["savanna_grass", 1.7, Color.WHITE, [1, 2]], ["dry_tuft", 0.6, Color.WHITE, [1, 2]], ["green_tuft", 0.1, Color.WHITE, [1, 2]], ["red_earth", 0.12, Color("#b0603a"), [2]],
 			["sun_dish", 0.03, Color.WHITE, [1]], ["bush", 0.03, Color(1.2, 1.1, 0.7), [1, 2]],
 			["twigs", 0.1, Color("#6a4a2a")], ["pebbles", 0.15, Color("#5a5040")], ["stones", 0.03, Color("#6a6458")],
 			["fern", 2.0, Color(0.9, 1.05, 0.85), ["rain"]], ["big_leaf", 1.3, Color(0.9, 1.05, 0.85), ["rain"]], ["moss", 1.2, Color(0.55, 0.95, 0.45), ["rain"]],
@@ -145,8 +145,8 @@ const ALL := {
 	"voltara": {
 		"radius": 115.0, "temp": "240 °C", "gravity": 9.6, "sound": "voltara",
 		"sky": "procedural", "sky_top": Color("#0b0a1e"), "sky_horizon": Color("#3a3466"), "ground_horizon": Color("#14122a"),
-		"sun_color": Color("#c8c4ff"), "sun_energy": 0.45, "sun_elev": 35.0, "sun_size": 8.0,
-		"ambient": Color("#5a56a0"), "ambient_energy": 0.6, "fog": Color("#24203f"), "fog_density": 0.018,
+		"sun_color": Color("#c8c4ff"), "sun_energy": 0.7, "sun_elev": 35.0, "sun_size": 8.0,
+		"ambient": Color("#6a66a8"), "ambient_energy": 0.85, "fog": Color("#24203f"), "fog_density": 0.018,
 		"terrain": {"mountains": 20.0, "zones": [[Color("#1a2648"), Color("#34487e"), Color("#141c34")], [Color("#18444a"), Color("#358088"), Color("#122e32")], [Color("#46183e"), Color("#7a3468"), Color("#2a1026")]], "amp": 13.0, "freq": 0.015, "ridged": true, "craters": 0, "rim": 30.0,
 			"low": Color("#2e2c3e"), "high": Color("#4a465e"), "steep": Color("#1f1d2a"), "detail": 0.3},
 		"water": "", "water_level": -999.0,
@@ -683,6 +683,42 @@ const ODD := {
 		"home_region": "rain", "swarm": 3, "color": Color("#e8201a"), "accent": Color("#ffd23a"), "wing_color": Color("#2a78e8"), "glow": false,
 		"traits": ["Red body, blue wings", "Hooked beak for cracking nuts", "Shrieks loudly in the treetops"],
 		"desc": "Flashes of red and blue high in the canopy: Skyfire Parrots. They screech from tree to tree and crack nuts with their hooked beaks."},
+	# ---------------- Aquora: the sea is full of life, capybaras live on the land
+	"capybara": {"name": "Panama Capybara", "plan": "walker", "model": "capybara", "size": 2.6, "speed": 1.4, "curious": false,
+		"amphibious": true, "near_water": true, "lazy": true, "water_mount": true, "variants": 4, "size_var": 0.1,
+		"swarm": 9, "swarm_min": 1, "color": Color("#6a4a34"), "accent": Color("#3a2a20"), "glow": false,
+		"hold_note": "About 28 kg of calm rodent - it simply goes limp and lets you hold it.",
+		"traits": ["Hydrochoerus isthmius - smaller and redder than its southern cousin", "Lives in families near water, often alone too", "Eyes, ears and nostrils high up: it rests in the water almost hidden", "Calm enough to pick up and carry"],
+		"desc": "Panama capybaras graze the wet grass along the shores and lakes, lie together in the sun, and slip into the water at the first sign of danger. Calm and patient, they let you walk right up to them."},
+	"marsh_goose": {"name": "Marsh Goose", "plan": "walker", "model": "goose", "size": 3.0, "speed": 1.2, "curious": true,
+		"amphibious": true, "near_water": true, "water_mount": true, "variants": 3, "size_var": 0.08,
+		"swarm": 6, "swarm_min": 2, "color": Color("#7a7264"), "accent": Color("#b86a32"), "glow": false,
+		"traits": ["Big and strong enough to carry you across deep water", "Grazes along shores and lakes in noisy flocks", "A black neck with a white cheek strap"],
+		"desc": "Heavy marsh geese graze the wet meadows by the water and swim out in long lines. Climb on one (Q) and it paddles you across water far too deep to wade."},
+	"silver_dolphin": {"name": "Silverback Dolphin", "plan": "swimmer", "model": "dolphin", "size": 2.2, "speed": 4.5, "curious": true, "depth": 0.4, "swarm": 4,
+		"color": Color("#6a7f96"), "accent": Color("#ffffff"), "glow": false,
+		"traits": ["Swims in pods of four or more", "Leaps high out of the water", "Comes to look at ships and swimmers"],
+		"desc": "Fast, curious dolphins that race the capsule across the waves and leap out of the water, whistling."},
+	"song_whale": {"name": "Song Whale", "plan": "swimmer", "model": "dolphin", "size": 7.0, "speed": 1.6, "curious": true, "depth": 1.5, "leaps": false, "swarm": 2,
+		"color": Color("#3c5068"), "accent": Color("#ffffff"), "glow": false, "rare": true,
+		"traits": ["As long as a house", "Sings so deep you can feel it in the capsule", "Breathes at the surface with a tall spout"],
+		"desc": "The giants of Aquora's sea. They glide slowly through the deep and sing to each other across the whole ocean."},
+	"mossback_turtle": {"name": "Mossback Turtle", "plan": "swimmer", "model": "sea_turtle", "size": 1.3, "speed": 1.4, "curious": true, "depth": 0.8, "leaps": false,
+		"color": Color("#4a6a3a"), "accent": Color("#c8a050"), "glow": false,
+		"traits": ["Green weed grows on its shell", "Rows slowly with its front flippers", "Lives a hundred years"],
+		"desc": "Old turtles with weed growing on their shells. They row slowly along the reefs and graze on the seagrass."},
+	"sunstripe_fish": {"name": "Sunstripe Clownfish", "plan": "swimmer", "model": "reef_fish", "size": 0.4, "speed": 1.8, "curious": true, "depth": 0.5, "leaps": false, "swarm": 7,
+		"color": Color("#ff7a14"), "accent": Color("#fff6e8"), "glow": false,
+		"traits": ["Orange with white stripes", "Shoals of seven or eight", "Hides in the anemones"],
+		"desc": "Bright orange shoals that dart between the corals and the anemones."},
+	"royal_tang": {"name": "Royal Tang", "plan": "swimmer", "model": "reef_fish", "size": 0.5, "speed": 2.2, "curious": true, "depth": 0.7, "leaps": false, "swarm": 9,
+		"color": Color("#2a5ce8"), "accent": Color("#ffd23a"), "glow": false,
+		"traits": ["Royal blue with a yellow tail", "Large shoals that move like one animal", "Grazes algae off the reef"],
+		"desc": "Big shoals of blue fish with yellow tails turn together like one animal, and flash when they turn in the sun."},
+	"balloon_puffer": {"name": "Balloon Puffer", "plan": "swimmer", "model": "reef_fish", "size": 0.6, "speed": 1.0, "curious": true, "depth": 0.9, "leaps": false, "swarm": 3, "fish_round": true,
+		"color": Color("#d8c070"), "accent": Color("#7a5a28"), "glow": false,
+		"traits": ["Round as a ball", "Swims slowly with tiny fins", "Spotted all over"],
+		"desc": "A round, spotted fish that wobbles slowly along the sea floor, always curious about divers."},
 	# ---------------- Aquora: cows and rabbits of the sea
 	"sea_cow": {"name": "Coral Cow", "plan": "walker", "model": "sea_cow", "size": 2.2, "speed": 0.6, "curious": true, "zone": "shore",
 		"color": Color("#f4f0e6"), "accent": Color("#3fc8c0"), "glow": false,
@@ -703,14 +739,108 @@ const ODD := {
 }
 ## where they live: [id, weight]
 const ODD_ON := {"ferrum": [["cinder_fly", 7]], "glacia": [["drift_hulk", 5]], "mycelia": [["stiltcap", 5], ["cap_hopper", 5]],
-	"aquora": [["sky_whale", 2], ["sea_cow", 7], ["mer_cow", 4], ["shell_rabbit", 7], ["bubble_bunny", 4]],
-	"verdis": [["thorn_titan", 2], ["twin_giraffe", 7], ["sail_elephant", 6], ["mane_prowler", 3], ["grass_skipper", 6], ["lantern_frog", 7], ["stilt_frog", 5], ["frill_frog", 6], ["gloom_baboon", 9], ["ember_frog", 14], ["mask_monkey", 6], ["ember_tamarin", 6], ["jungle_toucan", 5], ["sky_parrot", 5]], "voltara": [["coil_runner", 4]],
+	"aquora": [["sky_whale", 1], ["sea_cow", 3], ["mer_cow", 2], ["shell_rabbit", 3], ["bubble_bunny", 2], ["capybara", 7], ["marsh_goose", 5], ["silver_dolphin", 9], ["song_whale", 3], ["mossback_turtle", 8], ["sunstripe_fish", 12], ["royal_tang", 12], ["balloon_puffer", 6]],
+	"verdis": [["thorn_titan", 2], ["twin_giraffe", 7], ["sail_elephant", 6], ["mane_prowler", 3], ["grass_skipper", 6], ["lantern_frog", 7], ["stilt_frog", 5], ["frill_frog", 6], ["gloom_baboon", 9], ["ember_frog", 14], ["mask_monkey", 6], ["ember_tamarin", 6], ["jungle_toucan", 5], ["sky_parrot", 5], ["marsh_goose", 4]], "voltara": [["coil_runner", 4]],
 	"solara": [["mirror_strider", 4]], "pebble": [["boulder_tick", 4]]}
+
+
+## Fable beasts: animals that look like Earth's (goat, fox, stag, lynx, boar, hare, deer, otter,
+## lion, bear, wolf, ram, yak, gazelle) with strange features fitting their planet
+## (built by Wildlife._build_beast from the "beast" recipe)
+const BEASTS := {
+	"rockhorn_goat": {"name": "Rockhorn Goat", "plan": "walker", "model": "beast", "size": 1.9, "speed": 2.0, "curious": true, "zone": "high", "swarm": 3,
+		"color": Color("#8a8478"), "accent": Color("#c9c2b0"), "glow": false,
+		"beast": {"len": 0.28, "girth": 0.14, "leg": 0.3, "neck": 0.6, "snout": 0.09, "ears": "pointy", "horns": "ram", "horn": "#5a564e", "back": "plates", "tail": "stub", "feet": "hoof"},
+		"traits": ["Horns of real stone that grow a ring every year", "Grey plates of rock on its back", "Climbs the steepest crater walls"],
+		"desc": "A mountain goat whose horns and back are slowly turning to stone. Old rams sound like rockfalls when they butt heads."},
+	"gravel_fox": {"name": "Gravel Fox", "plan": "walker", "model": "beast", "size": 1.1, "speed": 2.8, "curious": true, "swarm": 2,
+		"color": Color("#b0703a"), "accent": Color("#f0e6d8"), "glow": true,
+		"beast": {"len": 0.3, "girth": 0.12, "leg": 0.22, "neck": 0.5, "snout": 0.14, "head": 0.09, "ears": "pointy", "tail": "brush", "marks": 3, "glow": "#7fe0ff", "eye_glow": "#9ff0ff"},
+		"traits": ["Its eyes glow ice-blue in the dark", "Three shining stripes on each flank", "Buries shiny pebbles like treasure"],
+		"desc": "A red fox of the gravel plains. It collects glittering stones, and its glowing stripes flash when it is excited."},
+	"frost_stag": {"name": "Frost Stag", "plan": "walker", "model": "beast", "size": 3.4, "speed": 2.2, "curious": false, "swarm": 4, "swarm_min": 1,
+		"color": Color("#d8e4ee"), "accent": Color("#ffffff"), "glow": true,
+		"beast": {"len": 0.32, "girth": 0.14, "leg": 0.36, "neck": 0.7, "neck_len": 0.24, "snout": 0.12, "ears": "pointy", "horns": "crystal", "glow": "#a8e8ff", "tail": "stub", "feet": "hoof", "eye_glow": "#c8f4ff"},
+		"traits": ["Antlers of clear blue ice crystals", "Breath that freezes in the air", "Leads its herd through blizzards"],
+		"desc": "A white stag whose antlers are clusters of glowing ice. In a blizzard the herd follows the light of the old stag's crown."},
+	"snow_lynx": {"name": "Snow Lynx", "plan": "walker", "model": "beast", "size": 1.5, "speed": 2.6, "curious": true, "predator": true,
+		"color": Color("#e8e4dc"), "accent": Color("#2a2a34"), "glow": true,
+		"beast": {"len": 0.3, "girth": 0.14, "leg": 0.24, "neck": 0.4, "snout": 0.06, "head": 0.1, "ears": "tufted", "tail": "stub", "back": "crystals", "glow": "#9fdcff"},
+		"traits": ["Tufted ears that hear snow fall", "A ridge of ice crystals along its spine", "Hunts silently on huge paws"],
+		"desc": "A pale lynx with a row of ice crystals down its back. It sits motionless in the snow until only its ear tufts give it away."},
+	"mushroom_boar": {"name": "Mushroom Boar", "plan": "walker", "model": "beast", "size": 2.2, "speed": 1.6, "curious": false, "swarm": 3,
+		"color": Color("#5a4038"), "accent": Color("#c0a888"), "glow": true,
+		"beast": {"len": 0.32, "girth": 0.17, "leg": 0.18, "neck": 0.15, "snout": 0.12, "head": 0.11, "ears": "pointy", "tusks": true, "back": "mushrooms", "glow": "#ff7ae8", "tail": "thin"},
+		"traits": ["Glowing mushrooms grow out of its back", "Digs for truffles with its tusks", "Spreads spores wherever it rolls"],
+		"desc": "A wild boar with a garden of glowing pink mushrooms on its back. Where it wallows, new mushrooms sprout the next night."},
+	"spore_hare": {"name": "Spore Hare", "plan": "walker", "model": "beast", "size": 0.9, "speed": 3.0, "curious": false, "swarm": 3,
+		"color": Color("#9a8070"), "accent": Color("#f0e0f0"), "glow": true,
+		"beast": {"len": 0.24, "girth": 0.13, "leg": 0.18, "neck": 0.6, "snout": 0.05, "head": 0.1, "ears": "long", "tail": "stub", "marks": 2, "glow": "#c08aff", "eye_glow": "#e0b0ff"},
+		"traits": ["Very long ears that glow violet at night", "Lilac spots that puff spores when it is scared", "Lives in burrows under giant mushrooms"],
+		"desc": "A hare that lives between the giant mushrooms. When startled it leaves a puff of glittering violet spores behind."},
+	"coral_deer": {"name": "Coral Deer", "plan": "walker", "model": "beast", "size": 2.8, "speed": 2.0, "curious": true, "zone": "shore", "swarm": 3,
+		"color": Color("#c8a080"), "accent": Color("#ffffff"), "glow": true,
+		"beast": {"len": 0.3, "girth": 0.13, "leg": 0.34, "neck": 0.65, "snout": 0.11, "ears": "round", "horns": "coral", "glow": "#ff7a6a", "marks": 4, "tail": "thin", "feet": "hoof"},
+		"traits": ["Antlers of living pink coral", "Wades through the shallows to feed on seaweed", "Its spots shine like sunlight under water"],
+		"desc": "A deer of the beaches whose antlers are living coral. Small fish follow it when it wades into the lagoon."},
+	"kelp_otter": {"name": "Kelp Otter", "plan": "walker", "model": "beast", "size": 1.2, "speed": 2.2, "curious": true, "zone": "shore", "amphibious": true, "swarm": 4, "swarm_min": 1,
+		"color": Color("#4a3628"), "accent": Color("#3f8a2e"), "glow": false,
+		"beast": {"len": 0.36, "girth": 0.12, "leg": 0.12, "neck": 0.3, "snout": 0.06, "head": 0.09, "ears": "round", "mane": "leaves", "tail": "thin"},
+		"traits": ["A collar of green kelp grows from its neck", "Floats on its back and cracks shells", "Holds hands with its family while sleeping"],
+		"desc": "An otter with a ruff of living kelp around its neck. Families sleep in the surf holding paws so they don't drift apart."},
+	"leafmane_lion": {"name": "Leafmane Lion", "plan": "walker", "model": "beast", "size": 2.8, "speed": 2.4, "curious": true, "predator": true, "home_zones": [1, 2],
+		"color": Color("#c89a54"), "accent": Color("#3f8a2e"), "glow": false,
+		"beast": {"len": 0.32, "girth": 0.15, "leg": 0.26, "neck": 0.45, "snout": 0.07, "head": 0.12, "ears": "round", "mane": "leaves", "tail": "thin"},
+		"traits": ["A mane of real green leaves", "Its mane turns golden in the dry season", "Rests in the shade of the giant trees"],
+		"desc": "The king of the savanna, but its mane is made of leaves. In the dry season the mane turns golden and falls like autumn."},
+	"moss_bear": {"name": "Moss Bear", "plan": "walker", "model": "beast", "size": 3.6, "speed": 1.3, "curious": false, "zone": "forest",
+		"color": Color("#4a3a2c"), "accent": Color("#6a9a3a"), "glow": false,
+		"beast": {"len": 0.32, "girth": 0.2, "leg": 0.2, "neck": 0.3, "snout": 0.09, "head": 0.13, "ears": "round", "back": "moss", "tail": "stub"},
+		"traits": ["Moss and ferns grow on its back", "Sleeps for months and becomes a little hill", "Gentle unless you touch its cubs"],
+		"desc": "A huge, calm bear covered in moss. Sleeping in the forest it looks like a green hill - until the hill yawns."},
+	"ember_wolf": {"name": "Ember Wolf", "plan": "walker", "model": "beast", "size": 2.2, "speed": 3.0, "curious": true, "predator": true, "swarm": 3,
+		"color": Color("#2a2424"), "accent": Color("#ff6a1a"), "glow": true,
+		"beast": {"len": 0.32, "girth": 0.13, "leg": 0.28, "neck": 0.45, "snout": 0.13, "ears": "pointy", "tail": "flame", "marks": 3, "glow": "#ff7a1a", "eye_glow": "#ffb020"},
+		"traits": ["A tail of living embers", "Cracks of glowing magma along its flanks", "Hunts in packs through the ash fields"],
+		"desc": "A black wolf with glowing cracks in its fur and a tail of embers. At night you see the pack as sparks running across the lava fields."},
+	"basalt_ram": {"name": "Basalt Ram", "plan": "walker", "model": "beast", "size": 2.6, "speed": 1.4, "curious": false, "zone": "high", "swarm": 3,
+		"color": Color("#3a3434"), "accent": Color("#6a5a50"), "glow": true,
+		"beast": {"len": 0.32, "girth": 0.17, "leg": 0.24, "neck": 0.5, "snout": 0.08, "ears": "pointy", "horns": "ram", "horn": "#1e1a1a", "back": "spikes", "glow": "#ff5a1a", "marks": 2, "tail": "stub", "feet": "hoof"},
+		"traits": ["Horns and spines of black volcanic rock", "Warm to the touch, even at night", "Licks minerals from cooling lava"],
+		"desc": "A heavy ram covered in basalt spines. It grazes on the warm crust of old lava flows and smells faintly of smoke."},
+	"arc_fox": {"name": "Arc Fox", "plan": "walker", "model": "beast", "size": 1.2, "speed": 3.2, "curious": true, "swarm": 2,
+		"color": Color("#3a3a5a"), "accent": Color("#e0f0ff"), "glow": true,
+		"beast": {"len": 0.3, "girth": 0.12, "leg": 0.24, "neck": 0.5, "snout": 0.14, "head": 0.09, "ears": "tufted", "tail": "brush", "marks": 4, "glow": "#7af0ff", "horns": "twin", "horn": "#d0f8ff", "horn_glow": true, "eye_glow": "#e0ffff"},
+		"traits": ["Two little horns that spark like electrodes", "Electric-blue stripes that crackle", "Its fur stands on end before a storm"],
+		"desc": "A fox charged with static. Before a lightning storm its fur stands up and sparks jump between its horns."},
+	"storm_yak": {"name": "Storm Yak", "plan": "walker", "model": "beast", "size": 3.8, "speed": 1.2, "curious": false, "swarm": 3,
+		"color": Color("#4a4a5a"), "accent": Color("#ffffff"), "glow": true,
+		"beast": {"len": 0.32, "girth": 0.2, "leg": 0.2, "neck": 0.2, "snout": 0.08, "head": 0.12, "ears": "round", "horns": "twin", "horn": "#e8e8ff", "back": "shag", "marks": 2, "glow": "#a0b8ff", "tail": "thin", "feet": "hoof"},
+		"traits": ["Shaggy fur full of static electricity", "Lightning likes to strike it - it doesn't mind", "Herds huddle together in thunderstorms"],
+		"desc": "A huge shaggy yak that soaks up lightning. After a storm its fur glows faintly blue for hours."},
+	"sun_lion": {"name": "Sun Lion", "plan": "walker", "model": "beast", "size": 2.8, "speed": 2.3, "curious": true, "predator": true,
+		"color": Color("#e8b040"), "accent": Color("#ff8a20"), "glow": true,
+		"beast": {"len": 0.32, "girth": 0.15, "leg": 0.27, "neck": 0.45, "snout": 0.07, "head": 0.12, "ears": "round", "mane": "#ff9a2a", "tail": "flame", "glow": "#ffd040", "eye_glow": "#fff0a0"},
+		"traits": ["A blazing orange mane", "A tail tip like a little sun", "Roars at noon, when the sun is highest"],
+		"desc": "A golden lion that never seeks the shade. Its mane glows like a corona, and at noon its roar rolls over the shining plains."},
+	"mirror_gazelle": {"name": "Mirror Gazelle", "plan": "walker", "model": "beast", "size": 1.8, "speed": 3.4, "curious": false, "swarm": 5, "swarm_min": 2,
+		"color": Color("#d8c8a8"), "accent": Color("#ffffff"), "glow": true,
+		"beast": {"len": 0.26, "girth": 0.11, "leg": 0.34, "neck": 0.7, "snout": 0.1, "head": 0.08, "ears": "pointy", "horns": "twin", "horn": "#f0f8ff", "horn_glow": true, "marks": 3, "glow": "#fff4c0", "tail": "thin", "feet": "hoof"},
+		"traits": ["Mirror-bright horns that flash the sunlight", "Stripes that reflect light like glass", "Signals to the herd with flashes"],
+		"desc": "A slender gazelle with horns like polished mirrors. The herd talks in flashes of reflected sunlight across the plains."},
+}
+
+const BEASTS_ON := {"pebble": [["rockhorn_goat", 6], ["gravel_fox", 6]], "glacia": [["frost_stag", 7], ["snow_lynx", 4]],
+	"mycelia": [["mushroom_boar", 7], ["spore_hare", 7]], "aquora": [["coral_deer", 6], ["kelp_otter", 7]],
+	"verdis": [["leafmane_lion", 4], ["moss_bear", 4]], "ferrum": [["ember_wolf", 5], ["basalt_ram", 6]],
+	"voltara": [["arc_fox", 6], ["storm_yak", 6]], "solara": [["sun_lion", 4], ["mirror_gazelle", 8]]}
 
 
 static func species(id: String) -> Dictionary:
 	if SPECIES.has(id):
 		return SPECIES[id]
+	if BEASTS.has(id):
+		return BEASTS[id]
 	if ODD.has(id):
 		return ODD[id]
 	return generated.get(id, SPECIES["gravel_grazer"])
@@ -720,6 +850,7 @@ static func species(id: String) -> Dictionary:
 static func planet_species(planet_id: String) -> Array:
 	var out: Array = get_biome(planet_id)["wildlife"].duplicate()
 	out.append_array(ODD_ON.get(planet_id, []))
+	out.append_array(BEASTS_ON.get(planet_id, []))
 	for i in GENERATED_PER_PLANET:
 		var id := "%s_gen_%d" % [planet_id, i]
 		if not generated.has(id):
@@ -731,5 +862,58 @@ static func planet_species(planet_id: String) -> Array:
 const GENERATED_PER_PLANET := 13          # alien species made per planet (plus the hand-made ones)
 
 
+## The planet's look, with every colour toned down to natural shades (Dec 2026: the bright,
+## saturated colours looked like nothing in nature). Made once per planet.
+static var _natural := {}
+const NATURAL_K := 0.68              # how much of a colour's saturation stays (1 = unchanged)
+const NATURAL_SKY_K := 0.85          # the sky and the sun keep more of their colour
+const NATURAL_BRIGHT := 0.62         # brighter than this is compressed (sand, pale stone)
+const NATURAL_SUN := 0.82
+const NATURAL_AMBIENT := 0.72
+
+
 static func get_biome(planet_id: String) -> Dictionary:
-	return ALL.get(planet_id, ALL["pebble"])
+	var id := planet_id if ALL.has(planet_id) else "pebble"
+	if not _natural.has(id):
+		var b: Dictionary = _naturalize(ALL[id], "")
+		# less light overall: bright ground under the full sun plus a strong sky light washed out
+		# to white; the sky light is weaker against the sun (more shape, real shadows)
+		# (only the bright day worlds: the dark ones - Pebble, Voltara - were nearly black)
+		if id in ["aquora", "verdis", "solara", "glacia"]:
+			b["sun_energy"] = float(b["sun_energy"]) * NATURAL_SUN
+			b["ambient_energy"] = float(b["ambient_energy"]) * NATURAL_AMBIENT
+		_natural[id] = b
+	return _natural[id]
+
+
+static func _naturalize(v: Variant, key: String) -> Variant:
+	if v is Color:
+		var c: Color = v
+		var sky := key.begins_with("sky") or key.begins_with("sun") or key in ["aurora", "fog", "ambient", "mist", "ground_horizon"]
+		if sky:
+			var l := c.r * 0.299 + c.g * 0.587 + c.b * 0.114
+			return Color(l + (c.r - l) * NATURAL_SKY_K, l + (c.g - l) * NATURAL_SKY_K, l + (c.b - l) * NATURAL_SKY_K, c.a)
+		return natural(c, NATURAL_K)
+	if v is Dictionary:
+		var d := {}
+		for kk in v:
+			d[kk] = _naturalize(v[kk], str(kk) if key == "" or key == "terrain" else key)
+		return d
+	if v is Array:
+		var out: Array = []
+		for x in v:
+			out.append(_naturalize(x, key))
+		return out
+	return v
+
+
+## A colour with less saturation (towards its own brightness), a little less extreme
+static func natural(c: Color, k := NATURAL_K) -> Color:
+	var l := c.r * 0.299 + c.g * 0.587 + c.b * 0.114
+	var o := Color(l + (c.r - l) * k, l + (c.g - l) * k, l + (c.b - l) * k, c.a)
+	# real surfaces are not as bright as paper: very light colours (sand, pale rock) are held
+	# down a little (colour multipliers above 1 - tints - are left alone)
+	if l > NATURAL_BRIGHT and maxf(c.r, maxf(c.g, c.b)) <= 1.0:
+		var want := NATURAL_BRIGHT + (l - NATURAL_BRIGHT) * 0.45
+		o = Color(o.r * want / l, o.g * want / l, o.b * want / l, c.a)
+	return o

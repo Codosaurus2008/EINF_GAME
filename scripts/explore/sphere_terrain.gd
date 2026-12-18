@@ -8,8 +8,8 @@ const GRID := 144                # (old single mesh - the TerrainLOD chunks are 
 ## Planet size (final values, applied once): planets are 1.8x the radius in Biomes and the
 ## landscape features (hills, mountains, terraces, craters, lake levels) 1.5x larger, so the tiny
 ## explorer stands in a vast landscape with a far horizon.
-const WORLD_SCALE := 1.8
-const FEATURE_SCALE := 1.5
+const WORLD_SCALE := 0.85          # (Dec 18: smaller still - quality and smooth frames first; was 1.0, 1.25, 1.8)
+const FEATURE_SCALE := 1.2           # (Dec 18: lower hills and mountains on the smaller planets - natural proportions; was 1.5)
 ## Craters made by the capsule's cannon, per planet, for the whole session (and in the save):
 ## [direction, radius, depth, height at the impact, seed]
 static var DEFORM := {}
@@ -141,14 +141,22 @@ func _init(planet_id: String, terrain_conf: Dictionary, planet_radius: float, wa
 		DEFORM[pid] = Game.craters(pid)
 	deform = DEFORM[pid]
 	DEFORM[pid] = deform
-	for c: Array in deform:
-		_crater_axes(c)
+	for ci in deform.size():
+		_crater_index(ci)
 	# rivers (traced downhill over the finished landscape, then carved into it)
 	_trace_rivers()
 
 
-## Height of the ground above the planet radius in a direction (metres)
+## Height of the ground above the planet radius in a direction (metres): the landscape minus
+## whatever the cannon craters have taken away (never more ground, see _carve)
 func height(dir: Vector3) -> float:
+	if deform.is_empty():
+		return base_height(dir)
+	return base_height(dir) - _carve(dir)
+
+
+## The landscape without the cannon craters
+func base_height(dir: Vector3) -> float:
 	var p := dir * radius
 	var amp := float(conf.get("amp", 8.0))
 	var h := noise.get_noise_3dv(p) * amp
@@ -156,7 +164,15 @@ func height(dir: Vector3) -> float:
 		h = (noise.get_noise_3dv(p) * 0.5 + 0.1) * amp * 1.4
 	if bool(conf.get("island", false)):
 		# continents and islands in the ocean
-		h = low.get_noise_3dv(p) * 22.0 * FEATURE_SCALE - 1.5 + noise.get_noise_3dv(p) * amp * 0.45
+		h = low.get_noise_3dv(p) * 22.0 * FEATURE_SCALE - 1.5 - float(conf.get("sea_bias", 0.0)) + noise.get_noise_3dv(p) * amp * 0.45
+		var land_k := float(conf.get("land_k", 1.0))
+		if h > 0.0 and land_k < 1.0:
+			h *= land_k                      # (flat land: the islands only rise a few metres)
+		if conf.has("home_island"):
+			# the landing place always lies on a flat island (even in a sea with little land)
+			var isl := 1.0 - smoothstep(30.0, 110.0, dir.angle_to(flat_dir) * radius)
+			if isl > 0.0:
+				h = maxf(h, lerpf(-2.5, minf(1.2, float(conf.get("landing_above", 1.2))), isl))
 	if bool(conf.get("dunes", false)):
 		h += sin(dir.dot(dune_axis) * radius * 0.08 / FEATURE_SCALE + noise2.get_noise_3dv(p * 0.4) * 4.0) * 2.2 * FEATURE_SCALE
 	for c: Array in craters:
@@ -205,18 +221,18 @@ func height(dir: Vector3) -> float:
 		if water > -900.0:
 			var dw := absf(h - water)
 			if dw < 4.0:
-				h += coast.get_noise_3dv(p) * 1.3 * (1.0 - dw / 4.0)
+				# (on flat island worlds the coast stays low too: smaller bumps)
+				var ck := clampf(float(conf.get("land_k", 1.0)) * 3.0, 0.3, 1.0)
+				h += coast.get_noise_3dv(p) * 1.3 * ck * (1.0 - dw / 4.0)
 	# the landing place stays flat (and dry)
 	var fd := dir.angle_to(flat_dir) * radius
 	if fd < 14.0:
-		var target := maxf(_landing_height(), water + 1.6) if water > -900.0 else _landing_height()
+		var target := maxf(_landing_height(), water + float(conf.get("landing_above", 1.6))) if water > -900.0 else _landing_height()
 		h = lerpf(target, h, smoothstep(6.0, 14.0, fd))
 	if not lakes.is_empty():
 		h = _lake_carve(dir, h)
 	if not rivers.is_empty():
 		h = _river_carve(dir, p, h)
-	if not deform.is_empty():
-		h = _deform(dir, h)
 	# rocky reefs and boulders on the sandy sea floor
 	if bool(conf.get("island", false)) and h < water - 0.6:
 		var rk2 := _sea_rock_k(p)
@@ -231,57 +247,154 @@ func _sea_rock_k(p: Vector3) -> float:
 
 
 # ================================================================== craters (real deformation)
+## STRICTLY SUBTRACTIVE: a crater is a depth of ground REMOVED from whatever surface is there
+## (the natural landscape and earlier craters). The removed depth is >= 0 at every point, so a
+## crater can only lower the ground, never raise it: no rim, no regenerated surface, no fixed
+## floor height (a floor height cut steps into slopes and dug odd pits when the landscape under
+## a saved crater changed). It is 0 at the ragged edge and grows smoothly to the full depth in
+## the middle, so there is no step where the crater meets untouched ground. Craters overlap by
+## adding their depths; none is ever removed (that would make the ground grow back). This is
+## the one crater function for every planet. Format: [dir, radius, depth, (height then), seed]
 var deform: Array = []           # see DEFORM
 var _crater_t1: Array = []       # per crater: two axes across it (for the ragged outline)
 var _crater_t2: Array = []
+var _crater_cells := {}          # grid cell -> indices of the craters that reach into it
+const CRATER_CELL := 12.0
+const MAX_CUT := 40.0            # (the most ground all craters together take away at one point)
 
 
-func _crater_axes(c: Array) -> void:
+func _ckey(p: Vector3) -> Vector3i:
+	return Vector3i(floori(p.x / CRATER_CELL), floori(p.y / CRATER_CELL), floori(p.z / CRATER_CELL))
+
+
+## Axes and grid cells of crater ci (the cells around everything it can reach)
+func _crater_index(ci: int) -> void:
+	var c: Array = deform[ci]
 	var d: Vector3 = c[0]
 	var t1 := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
 	_crater_t1.append(t1)
 	_crater_t2.append(d.cross(t1))
+	var ext := float(c[1]) * 1.3 + 0.5
+	var cp := d * radius
+	var lo := _ckey(cp - Vector3.ONE * ext)
+	var hi := _ckey(cp + Vector3.ONE * ext)
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				var key := Vector3i(x, y, z)
+				if not _crater_cells.has(key):
+					_crater_cells[key] = []
+				var lst: Array = _crater_cells[key]
+				lst.append(ci)
 
 
-## Blasts a crater into the ground (or a cavity into a rock wall): everything inside its ragged
-## outline is cut down to a bowl below the impact point, with a raised rim around it.
+## Blasts a crater into the ground at dir: radius r, depth in the middle (both > 0).
 ## The height function itself changes, so walking, the capsule, animals and the mesh all see it.
 func add_crater(dir: Vector3, r: float, depth: float) -> Array:
 	var d := dir.normalized()
-	var h0 := height(d)
-	var c: Array = [d, r, depth, h0, randf() * 100.0]
+	var c: Array = [d, maxf(r, 0.3), maxf(depth, 0.0), height(d), randf() * 100.0]
 	deform.append(c)
-	_crater_axes(c)
+	_crater_index(deform.size() - 1)
+	_crater_wet.clear()          # (a new crater can open an older one to the sea)
 	return c
 
 
-func _deform(dir: Vector3, h: float) -> float:
-	for i in deform.size():
-		var c: Array = deform[i]
+## Sea water reaches dir: the natural sea, or a crater that opens to the sea. A crater dug
+## below sea level inland stays dry - water does not appear out of nowhere inside the ground;
+## only a flood (FloodSim) can pour into it.
+func is_sea(dir: Vector3, h := INF) -> bool:
+	if water < -900.0:
+		return false
+	var d := dir.normalized()
+	if h == INF:
+		h = height(d)
+	if h >= water:
+		return false
+	if deform.is_empty() or _carve(d) <= 0.0:
+		return true
+	if base_height(d) < water:
+		return true
+	for ci: int in _crater_cells.get(_ckey(d * radius), []):
+		var c: Array = deform[ci]
+		var cdir: Vector3 = c[0]
+		if d.angle_to(cdir) * radius < float(c[1]) * 1.25 and _crater_open(ci):
+			return true
+	return false
+
+
+## Ground inside a crater that the sea can't reach (it must not look like sea floor or beach)
+func dry_hollow(dir: Vector3, h: float) -> bool:
+	if deform.is_empty() or water < -900.0 or h > water + 1.6:
+		return false
+	var d := dir.normalized()
+	if _carve(d) <= 0.0 or base_height(d) < water:
+		return false
+	return not is_sea(d, minf(h, water - 0.01))
+
+
+## Depth of sea water at dir (negative on land and in dry hollows below sea level)
+func sea_depth(dir: Vector3) -> float:
+	var d := dir.normalized()
+	var h := height(d)
+	if h < water and not is_sea(d, h):
+		return -3.0
+	return water - h
+
+
+var _crater_wet := {}
+## Does crater ci open to the sea? (its rim reaches natural sea floor somewhere)
+func _crater_open(ci: int) -> bool:
+	if _crater_wet.has(ci):
+		return bool(_crater_wet[ci])
+	var c: Array = deform[ci]
+	var cd: Vector3 = c[0]
+	var t1: Vector3 = _crater_t1[ci]
+	var t2: Vector3 = _crater_t2[ci]
+	var open := false
+	for k in 16:
+		var a := TAU * k / 16.0
+		for rk: float in [0.9, 1.25]:
+			var q := cd.rotated((t1 * cos(a) + t2 * sin(a)).cross(cd).normalized(), float(c[1]) * rk / radius)
+			if base_height(q) < water:
+				open = true
+				break
+		if open:
+			break
+	_crater_wet[ci] = open
+	return open
+
+
+## How much ground the craters take away at dir (metres, always >= 0)
+func _carve(dir: Vector3) -> float:
+	var key := _ckey(dir * radius)
+	if not _crater_cells.has(key):
+		return 0.0
+	var lst: Array = _crater_cells[key]
+	var cut := 0.0
+	for ci: int in lst:
+		var c: Array = deform[ci]
 		var cd: Vector3 = c[0]
 		var r := float(c[1])
 		var cosd := dir.dot(cd)
-		if cosd < cos(r * 1.8 / radius):
+		if cosd < cos(r * 1.25 / radius):
 			continue
 		var dist := acos(clampf(cosd, -1.0, 1.0)) * radius
-		var t1: Vector3 = _crater_t1[i]
-		var t2: Vector3 = _crater_t2[i]
+		var t1: Vector3 = _crater_t1[ci]
+		var t2: Vector3 = _crater_t2[ci]
 		var ang := atan2(dir.dot(t2), dir.dot(t1))
 		var sd := float(c[4])
-		# ragged outline (never a perfect circle) and a rough, rubbly floor
-		var rr := r * (1.0 + 0.18 * sin(ang * 3.0 + sd) + 0.1 * sin(ang * 7.0 + sd * 2.3) + 0.06 * sin(ang * 13.0 + sd * 0.7))
+		# ragged outline (0.77 .. 1.23 x the radius, never a perfect circle)
+		var rr := r * (1.0 + 0.12 * sin(ang * 3.0 + sd) + 0.07 * sin(ang * 7.0 + sd * 2.3) + 0.04 * sin(ang * 13.0 + sd * 0.7))
 		var k := dist / rr
-		var depth := float(c[2])
-		var h0 := float(c[3])
-		if k < 1.0:
-			var bowl := 1.0 - k * k
-			var floor_h := h0 - depth * bowl * (0.85 + 0.15 * sin(ang * 5.0 + sd)) + micro.get_noise_3dv(dir * radius * 3.0) * depth * 0.12
-			h = minf(h, floor_h)
-		elif k < 1.65:
-			# thrown-out rock: a raised, uneven rim
-			var e := 1.0 - (k - 1.0) / 0.65
-			h += depth * 0.22 * e * e * (0.7 + 0.3 * sin(ang * 4.0 + sd))
-	return h
+		if k >= 1.0:
+			continue
+		# bowl: full depth in the middle, steeper walls, 0 at the edge
+		var b := 1.0 - k * k
+		var prof := b * (0.55 + 0.45 * b)
+		# a rough, rubbly floor and an uneven depth around the bowl (all factors positive)
+		var rubble := 0.5 + 0.5 * micro.get_noise_3dv(dir * radius * 3.0)
+		cut += maxf(float(c[2]) * prof * (0.88 + 0.12 * sin(ang * 5.0 + sd)) * (0.9 + 0.2 * rubble), 0.0)
+	return clampf(cut, 0.0, MAX_CUT)
 
 
 ## How much bare rock breaks through here (0 none .. 1 a rock ledge); stepped, so ledges
@@ -298,7 +411,8 @@ func _outcrop_k(p: Vector3) -> float:
 ## 0 outside any crater, up to 1 in the middle (for freshly exposed rock colours)
 func crater_k(dir: Vector3) -> float:
 	var best := 0.0
-	for c: Array in deform:
+	for ci: int in _crater_cells.get(_ckey(dir * radius), []):
+		var c: Array = deform[ci]
 		var cd: Vector3 = c[0]
 		var r := float(c[1]) * 1.25
 		var cosd := dir.dot(cd)
@@ -807,7 +921,7 @@ func is_dry(dir: Vector3) -> bool:
 		return false
 	if not lakes.is_empty() and lake_surface(dir) > -INF:
 		return false
-	return water < -900.0 or height(dir.normalized()) > water + 0.3
+	return water < -900.0 or height(dir.normalized()) > water + 0.3 or not is_sea(dir)
 
 
 # ================================================================== mesh
@@ -985,9 +1099,11 @@ static func detail_texture(amount: float) -> NoiseTexture2D:
 	t.height = 256
 	t.seamless = true
 	var n := FastNoiseLite.new()
-	n.noise_type = FastNoiseLite.TYPE_CELLULAR
-	n.frequency = 0.04
-	n.fractal_octaves = 3
+	# (soft natural noise: the cellular noise made hard-edged blotches like big pixels)
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = 0.03
+	n.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = 4
 	t.noise = n
 	var g := Gradient.new()
 	g.set_color(0, Color(1.0 - amount, 1.0 - amount, 1.0 - amount))

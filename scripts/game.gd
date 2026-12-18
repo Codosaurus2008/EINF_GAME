@@ -4,8 +4,8 @@ extends Node
 ##
 ## LORE: the Umbra, an evil civilization, have occupied the whole system and stolen the
 ## technology of every planet. Each planet's people developed one element with one strength.
-## You start on the asteroid Pebble, free one planet after the other and take the freed folk
-## with you on your ship. On the ship you "hybreed" creatures of different elements.
+## You start on the asteroid Pebble and free one planet after the other. On a freed planet you
+## catch animals and genmod them into creatures of its element; on the ship you "hybreed" them.
 ## The last fight frees the Sun.
 
 signal changed
@@ -13,6 +13,7 @@ signal hatched(child: Dictionary)   # a hybred creature is ready
 signal leveled(u: Dictionary)       # a creature changed its level (see level_up)
 signal breeding_ready               # the egg in the lab is ready to hatch (sent once)
 signal capsule_repaired             # a capsule repair has finished
+signal genmod_done(ok: bool)        # a genmod fusion has finished (worked or not)
 
 # ---------------------------------------------------------------- THE SOLAR SYSTEM
 # n = distance step from the outside. The asteroid is n = 0, the sun is n = 8.
@@ -88,7 +89,11 @@ const LEVEL_STATS := 0.10               # +10% health and attack per level above
 const ELEMENT_BONUS := 0.12             # +12% health and attack for every element above 1
 
 # ---------------------------------------------------------------- HYBREEDING (on your ship)
-const BREED_BASE_TIME := 20.0            # seconds per element of the child (2 elements = 40 s)
+const BREED_BASE_TIME := 20.0            # (old) seconds per element of the child
+# Lab times. In the real game hybreeding and genmodding take hours, the more complex the new
+# creature the longer. For now (TEST_TIMES) every hour is 1.25 s, so nothing takes more than 10 s.
+const TEST_TIMES := true
+const BREED_HOURS_PER_ELEMENT := 2.0       # hybreeding: 2 elements 4 h, 3 elements 6 h, 4 elements 8 h
 # Hybreeding can fail: then a copy of one parent hatches. Higher levels = better chance.
 const HYBRID_CHANCE_BASE := 0.30          # two level-1 parents
 const HYBRID_CHANCE_PER_LEVEL := 0.07     # + for every level above 1 (both parents counted)
@@ -99,6 +104,24 @@ const SELL_ENERGY := 1                    # selling a creature gives this much h
 const BOARD_COLS := 8
 const BOARD_ROWS := 8           # you use the bottom 4 rows, the Umbra the top 4
 const START_COINS := 2
+# ---- the planet economy (Emil, Nov 25 2026): occupied planets give animal samples, samples
+# become one-element fighting creatures, shards level them, mines on freed planets make shards
+const START_SHARDS := 30
+const SAMPLES_PER_CREATURE := 3     # animals of a planet genmodded into one creature of its element
+const CARGO_MAX := 4                # animals the capsule's hold takes
+const LAB_VERSION := 2              # save format of the genmod lab (only boarded animals)
+const TRANSFORM_PRICE := 10         # shards for turning the samples into a creature
+const MINE_RATE_BASE := 1.0         # shards per minute of the mine on the first planet ...
+const MINE_RATE_GROWTH := 2.0       # ... and about twice as much on every next planet
+const MINE_CAP_MINUTES := 30.0      # a mine holds this many minutes of production, then stops until collected
+const HAZARD_EVERY_MIN := 15.0      # while you are away, the planet's danger comes about this often
+const MINE_KIT_BASE := 20           # mine equipment price (shards) on the first planet, x2 per planet
+const LEGEND_BONUS := 0.2           # a legend creature (field guide recipe): +20% health and attack
+const GUIDE_UNLOCK := 0.5           # share of a planet's animals to discover for its legend recipe
+const BREED_MIN_LEVEL := 4          # both parents must be at least this level to breed
+const FREE_REWARD := 15             # shards for freeing planet n: 15 x 2^n
+const LEVEL_PRICE_BASE := 6         # shards to level a creature: 6, 12, 24 ... (doubles per level)
+const FEEDS_PER_LEVEL := 4          # a level takes this many feedings (each costs a part of the price)
 const START_PLACES := 2
 const MAX_PLACES := 8
 const WIN_ROUNDS := 4           # combats to win to free the planet
@@ -137,9 +160,27 @@ var units: Array = []           # your crew (Dictionaries, see make_unit)
 var conquered := 0              # highest freed planet (0 = only the asteroid)
 var breed_charges := 0          # hybreeding energy: +1 per freed planet, +1 per sold creature
 var breeding: Dictionary = {}   # {} or the creature in the lab: {"a", "b", "elements", "end" (unix time), "total", "chance"}
+var genmod_job: Dictionary = {} # {} or the fusion in the tank: {"pid", "picks", "chance", "end", "total", "price", "v", "done", "ok", "unit"}
 var next_id := 1
 var coins := 0                  # currency kept between battles
 var gems := 0                   # second currency (ways to earn them come later)
+# Shards: mine currency, produced by the shard mines on freed planets. Players from before the
+# shard rules (the developer's accounts) have infinitely many: spending them changes nothing and
+# they show as "∞". New players start with START_SHARDS like everybody else.
+const SHARD_RULES := 1              # saves from before this version: infinite shards
+const INFINITE_SHARDS := 999999999
+var infinite_shards := false
+var _shards := 0
+var shards: int:
+	get:
+		return INFINITE_SHARDS if infinite_shards else _shards
+	set(v):
+		if not infinite_shards:
+			_shards = v
+var samples := {}               # genmod lab on the ship: "planet_id" -> [animal species ids]
+var sampled := {}               # "planet_id:species_id" -> true (species ever taken aboard)
+var cargo: Array = []           # animals in the capsule's hold: [{pid, species}] (unloaded at the ship)
+var mine_kits := {}             # mine equipment bought on the ship: "planet_id" -> number
 ## Development and exploration of freed planets, per planet id:
 ## {"buildings": {"<site index>": {"type": "gem_mine", "built_at": unix}},
 ##  "found": ["animal:snowpuff", "object:ice_core", ...], "pos": [capsule x, y, z, heading x, y, z (+ player on foot)],
@@ -149,6 +190,7 @@ var planet_dev: Dictionary = {}
 ## The exploration capsule: hull 0..100, crashed = can't fly, repair_end = unix time when a running
 ## repair is done (0 = none). Repairs continue while the game is closed.
 var capsule: Dictionary = {"hull": 100.0, "crashed": false, "repair_end": 0.0, "repair_total": 0.0}
+var sun_freed := false             # the finale has been won
 
 
 func _ready() -> void:
@@ -295,7 +337,15 @@ func new_game() -> void:
 	next_id = 1
 	coins = 0
 	gems = 0
+	infinite_shards = false
+	_shards = START_SHARDS
+	samples = {}
+	sampled = {}
+	cargo = []
+	genmod_job = {}
+	mine_kits = {}
 	planet_dev = {}
+	sun_freed = false
 	capsule = {"hull": 100.0, "crashed": false, "repair_end": 0.0, "repair_total": 0.0}
 	var hero := make_unit(["pebble"], "You")
 	hero["hero"] = true
@@ -317,6 +367,8 @@ func _process(_delta: float) -> void:
 		save_game()
 		changed.emit()
 		breeding_ready.emit()
+	if not genmod_job.is_empty() and not bool(genmod_job.get("done", false)) and now() >= float(genmod_job["end"]):
+		_finish_genmod()
 
 
 static func now() -> float:
@@ -433,8 +485,12 @@ func unit_stats(u: Dictionary) -> Dictionary:
 	if u.get("hero", false):     # you are a bit tougher than a normal Scrapper
 		m *= 1.25
 	m *= float(u.get("boost", 1.0))   # only the Umbra use this (to make fair waves)
+	if u.get("legend", false):   # made from a planet's legend recipe (field guide)
+		m *= 1.0 + LEGEND_BONUS
 	st["hp"] *= m
 	st["atk"] *= m
+	# where its animals were caught (storm, night, deep sea ...)
+	CatchTraits.apply_stats(u, st)
 	return st
 
 
@@ -528,11 +584,17 @@ func enemy_wave(n: int, stage: int) -> Array:
 			target = unit_value(mirror[i]) * factor
 			lvl = level(mirror[i])
 		var title := "%s %s" % [ENEMY_NAME, ["Warden", "Raider", "Hunter", "Guard", "Reaver", "Lancer", "Sentinel", "Brute"][i % 8]]
-		if n == SUN and i == 0:
+		# the finale: in the last combat for the Sun the Umbra Overlord itself fights (three phases,
+		# see BattleSim._boss), much stronger than the others
+		var boss := n == SUN and i == 0 and stage >= WIN_ROUNDS
+		if boss:
 			title = "Umbra Overlord"
 		var u := temp_unit([p["id"]], title, lvl, -1000 - i)
 		u["umbra"] = true
 		u["boost"] = clampf(target / unit_value(u), 0.3, 6.0)
+		if boss:
+			u["boss"] = true
+			u["boost"] = clampf(u["boost"] * 2.4, 0.5, 14.0)
 		# melee in front (rows 2-3), long range in the back (rows 0-1)
 		var rng: float = unit_stats(u)["range"]
 		var rows := [2, 3] if rng <= 1.5 else [0, 1]
@@ -553,18 +615,15 @@ func enemy_wave(n: int, stage: int) -> Array:
 	return out
 
 
-## Called after freeing planet n: its folk join your crew.
+## Called after freeing planet n. No creatures come with it: its element is earned by landing
+## there, catching its animals and genmodding them. You get shards and hybreeding energy.
 ## (Freeing a planet does NOT change any creature's level - see LEVELING below.)
 func conquer(n: int) -> Array:
 	conquered = n
 	var joined := []
 	if n < SUN:
-		var p: Dictionary = PLANETS[n]
-		for i in 2:
-			var u := make_unit([p["id"]])
-			units.append(u)
-			joined.append(u)
 		breed_charges += 1
+		shards += FREE_REWARD * int(pow(2.0, float(n)))
 	changed.emit()
 	save_game()
 	return joined
@@ -580,6 +639,7 @@ func level_up(u: Dictionary, amount := 1) -> void:
 
 func set_level(u: Dictionary, lvl: int) -> void:
 	u["lvl"] = maxi(1, lvl)
+	u["feed"] = 0                   # feeding starts again for the next level
 	leveled.emit(u)
 	changed.emit()
 	save_game()
@@ -597,9 +657,120 @@ func child_elements(a: Dictionary, b: Dictionary) -> Array:
 	return sort_elements(a["species"] + b["species"])
 
 
-## More elements = longer: 2 elements 40 s, 3 elements 60 s, 4 elements 80 s
+## Real seconds for a lab job of `hours` design time (TEST_TIMES: at most 10 s)
+func lab_seconds(hours: float) -> float:
+	if TEST_TIMES:
+		return clampf(hours * 1.25, 2.0, 10.0)
+	return hours * 3600.0
+
+
+## More elements = longer: 2 elements 4 h, 3 elements 6 h, 4 elements 8 h
 func breed_time(element_count: int) -> float:
-	return BREED_BASE_TIME * element_count
+	return lab_seconds(BREED_HOURS_PER_ELEMENT * element_count)
+
+
+## Genmod: the more different animals and the further the planet, the longer it takes
+## (1 h + 1 h per different species + 0.5 h per planet further in: 2 - 7.5 h)
+func genmod_hours(planet_id: String, picks: Array) -> float:
+	var kinds := {}
+	for sp: String in picks:
+		kinds[CatchTraits.species_of(sp)] = true
+	return 1.0 + kinds.size() + 0.5 * planet_index(planet_id)
+
+
+func genmod_time(planet_id: String, picks: Array) -> float:
+	return lab_seconds(genmod_hours(planet_id, picks))
+
+
+func is_genmodding() -> bool:
+	return not genmod_job.is_empty() and not bool(genmod_job.get("done", false))
+
+
+## Starts a fusion (pays its shards): the three animals go into the fusion tank, the result
+## (it worked or not) is known when the time is over. Returns "" or why not.
+func start_genmod(planet_id: String, picks: Array) -> String:
+	if not genmod_job.is_empty():
+		return "The fusion tank is busy" if not bool(genmod_job.get("done", false)) else "Take the last result out first"
+	var why := can_genmod(planet_id, picks)
+	if why != "":
+		return why
+	var pool: Array = samples[planet_id]
+	for sp: String in picks:
+		pool.erase(sp)
+	var price := genmod_price(planet_id)
+	shards -= price
+	var total := genmod_time(planet_id, picks)
+	genmod_job = {"pid": planet_id, "picks": picks.duplicate(), "chance": fuse_chance(picks, planet_id), "end": now() + total, "total": total, "price": price, "v": 2, "done": false,
+		"legend": is_legend_recipe(planet_id, picks)}
+	changed.emit()
+	save_game()
+	return ""
+
+
+## Time left of the fusion (seconds)
+func genmod_left() -> float:
+	if genmod_job.is_empty():
+		return 0.0
+	return maxf(0.0, float(genmod_job["end"]) - now())
+
+
+## When the time is over: did it work? Worked -> a new creature (the animals are used up);
+## failed -> the animals are lost in the tank, but you choose a consolation: the shards back, or one
+## of the three animals back into the lab (see settle_failed_genmod)
+func _finish_genmod() -> void:
+	var j := genmod_job
+	var ok := randf() < float(j["chance"])
+	j["done"] = true
+	j["ok"] = ok
+	var pid := str(j["pid"])
+	if ok:
+		var u := make_unit([pid])
+		_from_animals(u, pid, j["picks"], bool(j.get("legend", false)))
+		units.append(u)
+		j["unit"] = u["id"]
+	save_game()
+	changed.emit()
+	genmod_done.emit(ok)
+
+
+## The lab shows the result once; then the tank is free again. A failed fusion is only cleared by
+## choosing its consolation (settle_failed_genmod) - except old saves, where the animals came back.
+func clear_genmod() -> void:
+	if bool(genmod_job.get("done", false)) and not needs_consolation():
+		genmod_job = {}
+		save_game()
+		changed.emit()
+
+
+## A failed fusion waiting for you to choose: shards back or one animal back
+func needs_consolation() -> bool:
+	return bool(genmod_job.get("done", false)) and not bool(genmod_job.get("ok", false)) \
+		and int(genmod_job.get("v", 1)) >= 2
+
+
+## Shards you get back if you choose the shards after a failed fusion (what you paid)
+func genmod_refund() -> int:
+	return int(genmod_job.get("price", genmod_price(str(genmod_job.get("pid", "pebble")))))
+
+
+## After a failed fusion: choice = "shards" -> the shards you paid come back; otherwise choice is
+## the species id of one of the three animals -> it comes back into the lab. Empties the tank.
+func settle_failed_genmod(choice: String) -> bool:
+	if not needs_consolation():
+		return false
+	var pid := str(genmod_job["pid"])
+	if choice == "shards":
+		shards += genmod_refund()
+	elif (genmod_job["picks"] as Array).has(choice):
+		if not samples.has(pid):
+			samples[pid] = []
+		(samples[pid] as Array).append(choice)
+	else:
+		return false
+	genmod_job = {}
+	save_game()
+	changed.emit()
+	return true
 
 
 func is_breeding() -> bool:
@@ -640,6 +811,8 @@ func can_breed(a, b) -> String:
 		return "The lab is busy - only one creature can grow at a time"
 	if a == null or b == null or a["id"] == b["id"]:
 		return "Pick two different creatures"
+	if level(a) < BREED_MIN_LEVEL or level(b) < BREED_MIN_LEVEL:
+		return "Both parents must be at least level %d - level them up with shards first" % BREED_MIN_LEVEL
 	if breed_charges <= 0:
 		return "No hybreeding energy left - free the next planet or sell a creature"
 	var ch := child_elements(a, b)
@@ -673,10 +846,20 @@ func _hatch() -> void:
 	var child: Dictionary
 	if randf() < chance:
 		child = make_unit(child_elements(a, b))
+		# the hybrid carries the animals of both parents (it shows traits of each)
+		var dna: Array = AnimalTraits.dna_of(a).slice(0, 3)
+		dna.append_array(AnimalTraits.dna_of(b).slice(0, 3))
+		child["dna"] = dna
+		var tr := CatchTraits.merge(a.get("traits", []), b.get("traits", []))
+		if not tr.is_empty():
+			child["traits"] = tr
 	else:
 		var parent: Dictionary = a if randf() < 0.5 else b
 		child = make_unit(parent["species"])
 		child["copy_of"] = parent["name"]
+		child["dna"] = AnimalTraits.dna_of(parent).duplicate()
+		if parent.has("traits"):
+			child["traits"] = (parent["traits"] as Array).duplicate()
 	units.append(child)
 	changed.emit()
 	save_game()
@@ -755,6 +938,91 @@ func mark_found(planet_id: String, key: String) -> bool:
 	return true
 
 
+# ---------------------------------------------------------------- FIELD GUIDE
+## Every animal species of a planet is a page of the field guide. Observing an animal (E) fills
+## its page. Discover half of a planet's animals - including the three of its legend recipe - and
+## the recipe works: those three animals always fuse, into a legend creature (+20% health and
+## attack, its own name). Until then the guide shows which animals the recipe needs.
+const LEGEND_NAMES := {"pebble": "Scrap Colossus", "glacia": "Frost Wyrm", "mycelia": "Spore Sovereign",
+	"aquora": "Tide Leviathan", "verdis": "Thorn Monarch", "ferrum": "Forge Titan", "voltara": "Storm Herald",
+	"solara": "Sun Seraph"}
+
+
+func guide_species(planet_id: String) -> Array:
+	var out: Array = []
+	for e: Array in Biomes.planet_species(planet_id):
+		var id := str(e[0])
+		if not out.has(id):
+			out.append(id)
+	return out
+
+
+func species_found(planet_id: String, species_id: String) -> bool:
+	return is_found(planet_id, "animal:" + species_id)
+
+
+## [discovered, all] species of a planet
+func guide_progress(planet_id: String) -> Array:
+	var all := guide_species(planet_id)
+	var n := 0
+	for id: String in all:
+		if species_found(planet_id, id):
+			n += 1
+	return [n, all.size()]
+
+
+## How many species of a planet you must discover for its legend recipe
+func guide_needed(planet_id: String) -> int:
+	return int(ceil(guide_species(planet_id).size() * GUIDE_UNLOCK))
+
+
+## The legend recipe of a planet: its rarest hand-made animal and its two most common ones
+func legend_recipe(planet_id: String) -> Array:
+	var made: Array = []
+	for e: Array in Biomes.planet_species(planet_id):
+		if not str(e[0]).contains("_gen_"):
+			made.append(e)
+	if made.size() < 3:
+		made = Biomes.planet_species(planet_id).duplicate()
+	var by_weight := made.duplicate()
+	by_weight.sort_custom(func(a: Array, b: Array) -> bool: return int(a[1]) < int(b[1]) if int(a[1]) != int(b[1]) else str(a[0]) < str(b[0]))
+	var out: Array = [str(by_weight[0][0])]
+	for i in range(by_weight.size() - 1, -1, -1):
+		var id := str(by_weight[i][0])
+		if not out.has(id):
+			out.append(id)
+		if out.size() >= 3:
+			break
+	return out
+
+
+func legend_unlocked(planet_id: String) -> bool:
+	if not LEGEND_NAMES.has(planet_id):
+		return false
+	if int(guide_progress(planet_id)[0]) < guide_needed(planet_id):
+		return false
+	for id: String in legend_recipe(planet_id):
+		if not species_found(planet_id, id):
+			return false
+	return true
+
+
+## These lab entries are exactly the planet's (unlocked) legend recipe (in any order)
+func is_legend_recipe(planet_id: String, picks: Array) -> bool:
+	if picks.size() != SAMPLES_PER_CREATURE or not legend_unlocked(planet_id):
+		return false
+	var a := CatchTraits.species_list(picks)
+	var b := legend_recipe(planet_id).duplicate()
+	a.sort()
+	b.sort()
+	return a == b
+
+
+func legend_name(planet_id: String) -> String:
+	return str(LEGEND_NAMES.get(planet_id, "Legend"))
+
+
+
 ## Where the capsule was when leaving the planet: [x, y, z, heading x, y, z] ([] = new arrival),
 ## plus 6 more numbers (position and facing of the player) if the player was walking.
 func explore_pos(planet_id: String) -> Array:
@@ -812,6 +1080,8 @@ func can_build(planet_id: String, site: int, type: String) -> String:
 	if not building_at(planet_id, site).is_empty():
 		return "This site is already taken"
 	var price := building_price(type)
+	if int(price.get("kits", 0)) > int(mine_kits.get(planet_id, 0)):
+		return "You need the mine equipment for this planet - buy it on your ship (%d shards)" % mine_kit_price(planet_index(planet_id))
 	if gems < int(price.get("gems", 0)):
 		return "Not enough gems (%d needed)" % int(price.get("gems", 0))
 	if coins < int(price.get("coins", 0)):
@@ -826,10 +1096,410 @@ func build(planet_id: String, site: int, type: String) -> bool:
 	var price := building_price(type)
 	gems -= int(price.get("gems", 0))
 	coins -= int(price.get("coins", 0))
-	dev_state(planet_id)["buildings"][str(site)] = {"type": type, "built_at": now()}
+	if int(price.get("kits", 0)) > 0:
+		mine_kits[planet_id] = int(mine_kits.get(planet_id, 0)) - int(price["kits"])
+	dev_state(planet_id)["buildings"][str(site)] = {"type": type, "built_at": now(), "collected": now(), "protect": 0, "damaged": false}
 	changed.emit()
 	save_game()
 	return true
+
+
+## An animal boarded into the capsule: it rides along as a sample until you fly up to the ship.
+## Returns "" or why not (the hold is full).
+func board_animal(planet_id: String, species_id: String, trait_id := "") -> String:
+	if cargo.size() >= CARGO_MAX:
+		return "The capsule's animal hold is full (%d) - fly up to the ship to unload." % CARGO_MAX
+	cargo.append({"pid": planet_id, "species": species_id, "trait": trait_id})
+	sampled[planet_id + ":" + species_id] = true
+	changed.emit()
+	save_game()
+	return ""
+
+
+## At the ship: the animals in the capsule go into the genmod lab's sample store.
+## Returns how many were unloaded.
+func unload_cargo() -> int:
+	var n := cargo.size()
+	for c: Dictionary in cargo:
+		var pid := str(c["pid"])
+		if not samples.has(pid):
+			samples[pid] = []
+		(samples[pid] as Array).append(CatchTraits.sample(str(c["species"]), str(c.get("trait", ""))))
+	cargo.clear()
+	if n > 0:
+		changed.emit()
+		save_game()
+	return n
+
+
+## Animals of a planet waiting in the lab (species ids)
+func samples_of(planet_id: String) -> Array:
+	return samples.get(planet_id, [])
+
+
+func sample_count(planet_id: String) -> int:
+	return samples_of(planet_id).size()
+
+
+## "" if these three animals of the planet can be genmodded into a creature, otherwise why not
+func can_genmod(planet_id: String, picks: Array) -> String:
+	if picks.size() != SAMPLES_PER_CREATURE:
+		return "Choose %d animals of %s" % [SAMPLES_PER_CREATURE, planet(planet_index(planet_id))["name"]]
+	var pool := samples_of(planet_id).duplicate()
+	for s: String in picks:
+		if not pool.has(s):
+			return "That animal is not in the lab"
+		pool.erase(s)
+	if shards < genmod_price(planet_id):
+		return "Not enough shards (%d needed)" % genmod_price(planet_id)
+	return ""
+
+
+## Shards for one fusion attempt: 10 on Pebble, twice as much on each planet further in
+func genmod_price(planet_id: String) -> int:
+	return int(TRANSFORM_PRICE * pow(2.0, float(planet_index(planet_id))))
+
+
+## Chance that a fusion of these animals works: the mean of how well each species fuses (some
+## species take to it much better than others, see AnimalTraits.fusibility)
+func fuse_chance(picks: Array, planet_id := "") -> float:
+	if picks.is_empty():
+		return 0.0
+	# the planet's legend recipe (field guide) always works once it is unlocked
+	if planet_id != "" and is_legend_recipe(planet_id, picks):
+		return 1.0
+	var sum := 0.0
+	for s: String in picks:
+		sum += AnimalTraits.fusibility(CatchTraits.species_of(s))
+	return clampf(sum / picks.size(), 0.1, 0.95)
+
+
+## A creature genmodded from these animals (lab entries): its body (dna = the species), the
+## traits from where they were caught, and - for the legend recipe - its legend name and bonus
+func _from_animals(u: Dictionary, planet_id: String, picks: Array, legend: bool) -> void:
+	u["dna"] = CatchTraits.species_list(picks)
+	var tr := CatchTraits.from_samples(picks)
+	if not tr.is_empty():
+		u["traits"] = tr
+	if legend:
+		u["legend"] = true
+		u["name"] = legend_name(planet_id)
+
+
+## One fusion attempt (pays its shards): {"ok": true, "unit": creature} - the animals are used
+## up - or {"ok": false} - the animals are still in the lab: try again, or bring them back.
+## {} if it can't be tried at all.
+func attempt_genmod(planet_id: String, picks: Array) -> Dictionary:
+	if can_genmod(planet_id, picks) != "":
+		return {}
+	var price := genmod_price(planet_id)
+	if randf() >= fuse_chance(picks, planet_id):
+		shards -= price
+		changed.emit()
+		save_game()
+		return {"ok": false}
+	shards += TRANSFORM_PRICE - price          # (genmod below takes the base price)
+	var u := genmod(planet_id, picks)
+	return {"ok": true, "unit": u}
+
+
+## Brings animals from the lab back to their planet (they are released there)
+func release_animals(planet_id: String, picks: Array) -> void:
+	var pool: Array = samples.get(planet_id, [])
+	for s: String in picks:
+		pool.erase(s)
+	changed.emit()
+	save_game()
+
+
+## Genmod: three animals of a planet become one fighting creature of the planet's element. Its
+## body is made of their traits (see AnimalTraits / CreatureForge grafts).
+func genmod(planet_id: String, picks: Array) -> Dictionary:
+	if picks.size() != SAMPLES_PER_CREATURE or shards < TRANSFORM_PRICE:
+		return {}
+	var pool: Array = samples[planet_id]
+	for s: String in picks:
+		pool.erase(s)
+	shards -= TRANSFORM_PRICE
+	var u := make_unit([planet_id])
+	_from_animals(u, planet_id, picks, is_legend_recipe(planet_id, picks))
+	units.append(u)
+	changed.emit()
+	save_game()
+	return u
+
+
+## (old name, kept for the autotest) genmods the first three animals of a planet
+func can_transform(planet_id: String) -> String:
+	var pool := samples_of(planet_id)
+	if pool.size() < SAMPLES_PER_CREATURE:
+		return "%d of %d animals of %s in the lab" % [pool.size(), SAMPLES_PER_CREATURE, planet(planet_index(planet_id))["name"]]
+	return can_genmod(planet_id, pool.slice(0, SAMPLES_PER_CREATURE))
+
+
+func transform_samples(planet_id: String) -> Dictionary:
+	var pool := samples_of(planet_id)
+	if pool.size() < SAMPLES_PER_CREATURE:
+		return {}
+	return genmod(planet_id, pool.slice(0, SAMPLES_PER_CREATURE))
+
+
+func level_price(u: Dictionary) -> int:
+	return LEVEL_PRICE_BASE * int(pow(2.0, float(level(u) - 1)))
+
+
+func can_level(u: Dictionary) -> String:
+	if level(u) >= 10:
+		return "Highest level reached"
+	if shards < level_price(u):
+		return "Not enough shards (%d needed)" % level_price(u)
+	return ""
+
+
+## FEEDING: a creature levels up after FEEDS_PER_LEVEL feedings. Each feeding costs a quarter of
+## the level price (rounded up); the feedings done so far are kept (also in the save).
+func feeds(u: Dictionary) -> int:
+	return int(u.get("feed", 0))
+
+
+func feed_price(u: Dictionary) -> int:
+	return maxi(1, ceili(level_price(u) / float(FEEDS_PER_LEVEL)))
+
+
+func can_feed(u: Dictionary) -> String:
+	if level(u) >= 10:
+		return "Highest level reached"
+	if shards < feed_price(u):
+		return "Not enough shards (%d needed)" % feed_price(u)
+	return ""
+
+
+## Feeds a creature once (pays its shards). The last feeding of a level levels it up.
+## Returns true if it was fed.
+func feed(u: Dictionary) -> bool:
+	if can_feed(u) != "":
+		return false
+	shards -= feed_price(u)
+	u["feed"] = feeds(u) + 1
+	if feeds(u) >= FEEDS_PER_LEVEL:
+		level_up(u)                 # (resets the feedings, saves)
+	else:
+		changed.emit()
+		save_game()
+	return true
+
+
+func buy_level(u: Dictionary) -> bool:
+	if can_level(u) != "":
+		return false
+	shards -= level_price(u)
+	level_up(u)
+	return true
+
+
+## Shards per minute of a mine on planet n (about twice as much as on the planet before)
+func mine_rate(n: int) -> float:
+	return MINE_RATE_BASE * pow(MINE_RATE_GROWTH, float(n))
+
+
+func mine_kit_price(n: int) -> int:
+	return int(MINE_KIT_BASE * pow(2.0, float(n)))
+
+
+func can_buy_kit(n: int) -> String:
+	if not can_develop(n):
+		return "Free this planet first"
+	if shards < mine_kit_price(n):
+		return "Not enough shards (%d needed)" % mine_kit_price(n)
+	return ""
+
+
+## Shards as shown on the screen ("∞" for players with infinite shards)
+func shards_text() -> String:
+	return "∞" if infinite_shards else str(_shards)
+
+
+## Sends unused mine equipment of planet n back to the ship's store: the shards come back
+func return_kit(n: int) -> bool:
+	var pid: String = planet(n)["id"]
+	if int(mine_kits.get(pid, 0)) <= 0 or not mine_of(pid).is_empty():
+		return false
+	mine_kits[pid] = int(mine_kits.get(pid, 0)) - 1
+	shards += mine_kit_price(n)
+	changed.emit()
+	save_game()
+	return true
+
+
+func buy_kit(n: int) -> bool:
+	if can_buy_kit(n) != "":
+		return false
+	shards -= mine_kit_price(n)
+	var pid: String = planet(n)["id"]
+	mine_kits[pid] = int(mine_kits.get(pid, 0)) + 1
+	changed.emit()
+	save_game()
+	return true
+
+
+## The shard mine of a planet: [site, building] or [] if none
+func mine_of(planet_id: String) -> Array:
+	var bl := buildings_on(planet_id)
+	for site in bl:
+		if str(bl[site].get("type", "")) == "shard_mine":
+			return [str(site), bl[site]]
+	return []
+
+
+## How many shards a mine holds: MINE_CAP_MINUTES of its production. When it is full it stops
+## until you collect.
+func mine_cap(n: int) -> int:
+	return int(round(mine_rate(n) * MINE_CAP_MINUTES))
+
+
+## Shards waiting in a mine (it works while you are away too, until it is full)
+func mine_stock(planet_id: String) -> int:
+	var m := mine_of(planet_id)
+	if m.is_empty() or bool(m[1].get("damaged", false)):
+		return 0
+	var n := planet_index(planet_id)
+	var mins := maxf(0.0, (now() - float(m[1].get("collected", now()))) / 60.0)
+	return mini(int(mins * mine_rate(n)), mine_cap(n))
+
+
+func collect_mine(planet_id: String) -> int:
+	var m := mine_of(planet_id)
+	if m.is_empty():
+		return 0
+	var got := mine_stock(planet_id)
+	if got <= 0:
+		return 0
+	shards += got
+	m[1]["collected"] = now()
+	changed.emit()
+	save_game()
+	return got
+
+
+## How likely one strike of the planet's danger wrecks the mine. It depends only on WHERE the
+## mine stands (its "safety" 0..1, measured by the planet when it was built) - the player finds
+## the good places by experience: 70 % on the worst ground, 0 % on the best.
+func mine_hit_chance(planet_id: String) -> float:
+	var m := mine_of(planet_id)
+	if m.is_empty():
+		return 0.0
+	var safe := clampf(float(m[1].get("safety", 0.0)), 0.0, 1.0)
+	return 0.7 * pow(1.0 - safe, 1.5)
+
+
+## The planet's danger struck: true if it wrecked the mine (it stops, its shards are lost)
+func hazard_hits_mine(planet_id: String) -> bool:
+	var m := mine_of(planet_id)
+	if m.is_empty() or bool(m[1].get("damaged", false)):
+		return false
+	m[1]["checked"] = now()
+	if randf() >= mine_hit_chance(planet_id):
+		m[1]["held"] = int(m[1].get("held", 0)) + 1
+		save_game()
+		return false
+	m[1]["damaged"] = true
+	m[1]["hit_at"] = now()
+	m[1]["collected"] = now()
+	changed.emit()
+	save_game()
+	return true
+
+
+## While you were away the planet's danger came every HAZARD_EVERY_MIN minutes: roll for each
+## time. Returns [strikes, wrecked?]
+func hazard_catch_up(planet_id: String) -> Array:
+	var m := mine_of(planet_id)
+	if m.is_empty():
+		return [0, false]
+	var b: Dictionary = m[1]
+	var since := now() - float(b.get("checked", b.get("built_at", now())))
+	var strikes := int(since / (HAZARD_EVERY_MIN * 60.0))
+	if strikes <= 0:
+		return [0, false]
+	b["checked"] = float(b.get("checked", now())) + strikes * HAZARD_EVERY_MIN * 60.0
+	var wrecked := false
+	for i in mini(strikes, 20):
+		if bool(b.get("damaged", false)):
+			break
+		if randf() < mine_hit_chance(planet_id):
+			# it worked until the strike: the shards made before are lost with it
+			b["damaged"] = true
+			b["hit_at"] = now()
+			b["collected"] = now()
+			wrecked = true
+		else:
+			b["held"] = int(b.get("held", 0)) + 1
+	changed.emit()
+	save_game()
+	return [strikes, wrecked]
+
+
+## Places the shard mine at a point on the planet (uses the mine equipment). safety: how well the
+## spot shields it from the planet's danger (from SphereWorld.mine_safety)
+func build_mine_at(planet_id: String, pos: Vector3, safety: float) -> String:
+	if not mine_of(planet_id).is_empty():
+		return "This planet already has its shard mine"
+	if int(mine_kits.get(planet_id, 0)) <= 0:
+		return "You need the mine equipment - buy it on your ship (%d shards)" % mine_kit_price(planet_index(planet_id))
+	mine_kits[planet_id] = int(mine_kits.get(planet_id, 0)) - 1
+	dev_state(planet_id)["buildings"]["0"] = {"type": "shard_mine", "built_at": now(), "collected": now(), "checked": now(),
+		"damaged": false, "pos": [pos.x, pos.y, pos.z], "safety": safety, "held": 0}
+	changed.emit()
+	save_game()
+	return ""
+
+
+## Takes the mine apart: its shards are collected, the equipment goes back on board (to set it
+## up somewhere else). A wrecked mine gives the equipment back too.
+func dismantle_mine(planet_id: String) -> int:
+	var m := mine_of(planet_id)
+	if m.is_empty():
+		return 0
+	var got := collect_mine(planet_id)
+	buildings_on(planet_id).erase(str(m[0]))
+	mine_kits[planet_id] = int(mine_kits.get(planet_id, 0)) + 1
+	changed.emit()
+	save_game()
+	return got
+
+
+func mine_pos(planet_id: String) -> Vector3:
+	var m := mine_of(planet_id)
+	if m.is_empty() or not m[1].has("pos"):
+		return Vector3.ZERO
+	var a: Array = m[1]["pos"]
+	return Vector3(float(a[0]), float(a[1]), float(a[2]))
+
+
+func repair_price(planet_id: String) -> int:
+	return int(mine_kit_price(planet_index(planet_id)) * 0.4)
+
+
+func repair_mine(planet_id: String) -> String:
+	var m := mine_of(planet_id)
+	if m.is_empty() or not bool(m[1].get("damaged", false)):
+		return "Nothing to repair"
+	if shards < repair_price(planet_id):
+		return "Not enough shards (%d needed)" % repair_price(planet_id)
+	shards -= repair_price(planet_id)
+	m[1]["damaged"] = false
+	m[1]["collected"] = now()
+	changed.emit()
+	save_game()
+	return ""
+
+
+## Planets you can land on: the freed ones, and the next one still held by the Umbra (dark,
+## dangerous - you go there to collect animal samples)
+## Landing is only possible on freed planets: you first beat the Umbra there (who fight with
+## that planet's element), then you land, catch its animals and genmod that element yourself
+func can_explore(n: int) -> bool:
+	return n >= 0 and n < SUN and PlanetDev.has_world(planet(n)["id"]) and n <= conquered
 
 
 # ---------------------------------------------------------------- CAPSULE DAMAGE AND REPAIR
@@ -879,12 +1549,18 @@ func start_capsule_repair() -> String:
 
 
 # ---------------------------------------------------------------- SAVE / LOAD
+var autotest := false        # the automatic test run (AutoTest): never writes the save game
+
+
 func save_game() -> void:
+	if autotest:
+		return
 	var f := FileAccess.open(save_path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify({"version": 2, "units": units, "conquered": conquered,
 			"breed_charges": breed_charges, "next_id": next_id, "breeding": breeding, "coins": coins, "gems": gems,
-			"planet_dev": planet_dev, "capsule": capsule}))
+			"shards": _shards, "infinite_shards": infinite_shards, "shard_rules": SHARD_RULES, "samples": samples, "lab_version": LAB_VERSION, "genmod_job": genmod_job, "sampled": sampled, "mine_kits": mine_kits, "cargo": cargo,
+			"planet_dev": planet_dev, "capsule": capsule, "sun_freed": sun_freed}))
 
 
 func load_game() -> void:
@@ -904,12 +1580,49 @@ func load_game() -> void:
 		u["species"] = sp.slice(0, MAX_ELEMENTS)
 		u["strengths"] = strengths_of(u["species"])
 		u["hybrid"] = u["species"].size() > 1
+		if u.has("traits"):
+			u["traits"] = CatchTraits.merge(u["traits"] if typeof(u["traits"]) == TYPE_ARRAY else [], [])
 		units.append(u)
 	conquered = int(data["conquered"])
 	breed_charges = int(data["breed_charges"])
 	next_id = int(data["next_id"])
 	coins = int(data.get("coins", 0))
 	gems = int(data.get("gems", 0))
+	_shards = int(data.get("shards", START_SHARDS))
+	# players that existed before the shard rules keep infinite shards; new ones never get them
+	infinite_shards = bool(data.get("infinite_shards", not data.has("shard_rules")))
+	sampled = {}
+	var sd = data.get("sampled", {})
+	if typeof(sd) == TYPE_DICTIONARY:
+		for k in sd:
+			sampled[str(k)] = true
+	# the genmod lab holds only animals really carried up in the capsule. (Saves from before
+	# lab version 2 still had samples taken by just holding / inspecting animals: dropped once.)
+	samples = {}
+	var sm = data.get("samples", {})
+	if typeof(sm) == TYPE_DICTIONARY and int(data.get("lab_version", 0)) >= LAB_VERSION:
+		for k in sm:
+			var list: Array = []
+			if typeof(sm[k]) == TYPE_ARRAY:
+				for s2 in sm[k]:
+					list.append(str(s2))
+			samples[str(k)] = list
+	genmod_job = {}
+	var gj = data.get("genmod_job", {})
+	if typeof(gj) == TYPE_DICTIONARY and gj.has("pid") and gj.has("picks") and gj.has("end"):
+		genmod_job = gj
+	cargo = []
+	var cg = data.get("cargo", [])
+	if typeof(cg) == TYPE_ARRAY:
+		for c in cg:
+			if typeof(c) == TYPE_DICTIONARY and c.has("pid") and c.has("species"):
+				cargo.append({"pid": str(c["pid"]), "species": str(c["species"]), "trait": str(c.get("trait", ""))})
+	mine_kits = {}
+	var mk = data.get("mine_kits", {})
+	if typeof(mk) == TYPE_DICTIONARY:
+		for k in mk:
+			mine_kits[str(k)] = int(mk[k])
+	sun_freed = bool(data.get("sun_freed", false))
 	var cs = data.get("capsule", {})
 	if typeof(cs) == TYPE_DICTIONARY:
 		capsule = {"hull": clampf(float(cs.get("hull", 100.0)), 0.0, 100.0), "crashed": bool(cs.get("crashed", false)),
@@ -926,8 +1639,11 @@ func load_game() -> void:
 				for site in blds:
 					var b = blds[site]
 					if typeof(b) == TYPE_DICTIONARY and PlanetDev.BUILDINGS.has(str(b.get("type", ""))) \
-							and str(site).is_valid_int() and int(str(site)) < PlanetDev.SITE_COUNT:
-						clean[str(site)] = {"type": str(b["type"]), "built_at": float(b.get("built_at", 0))}
+							and typeof(b.get("pos")) == TYPE_ARRAY and b["pos"].size() == 3:
+						clean[str(site)] = {"type": str(b["type"]), "built_at": float(b.get("built_at", 0)),
+							"collected": float(b.get("collected", b.get("built_at", 0))), "checked": float(b.get("checked", b.get("built_at", 0))),
+							"damaged": bool(b.get("damaged", false)), "pos": [float(b["pos"][0]), float(b["pos"][1]), float(b["pos"][2])],
+							"safety": float(b.get("safety", 0.0)), "held": int(b.get("held", 0)), "hit_at": float(b.get("hit_at", 0))}
 			var found: Array = []
 			if typeof(st.get("found", [])) == TYPE_ARRAY:
 				for k in st["found"]:

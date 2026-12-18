@@ -5,6 +5,7 @@ var screen: Control
 var top_info: Label
 var top_coins: Label
 var top_gems: Label
+var top_shards: Label
 var exit_menu: Control = null
 var top_map_b: Button
 var top_army_b: Button
@@ -19,6 +20,13 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS   # the menu still works while the game is paused
 	# start in fullscreen (F11 switches back to a window)
 	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	# the automatic test run (user://autotest.txt, see AutoTest): straight to a planet
+	if AutoTest.wanted():
+		var at := AutoTest.new()
+		at.main = self
+		add_child(at)
+		at.start.call_deferred()
+		return
 	show_accounts()
 	Game.hatched.connect(_on_hatched)
 
@@ -154,7 +162,7 @@ func show_breed() -> void:
 
 ## Fly down to a freed planet: explore the round world with the capsule (wildlife, objects, sites, quests)
 func show_planet(n: int) -> void:
-	if not Game.can_develop(n):
+	if not Game.can_explore(n):
 		return
 	var s := ExploreScreen.new()
 	s.main = self
@@ -236,6 +244,14 @@ func show_battle(n: int) -> void:
 
 
 ## Top bar used by the map and the army screen
+## What each page is for (the (i) button in the top bar)
+const PAGE_INFO := {
+	"map": ["Galaxy map", "Goal: free every planet from the Umbra, all the way to the Sun.\n\nClick a planet to see it on the right. The next planet (gold) can be attacked: \"Free ...!\" starts the battle. Freed planets (green): land on them, catch animals and carry them to your capsule, build a shard mine.\n\nGenmod lab: fuse 3 animals of a planet into a creature with its element. If a fusion fails, the animals are lost - choose your shards back or one of the animals.\nShards (violet): made by the mines, spent on mine equipment, levels and fusions.\n\nArmy: your creatures. Hybreeding: combine two creatures into a hybrid."],
+	"army": ["Army", "All your creatures stand in the ship's hall. Click one to see it: its level, elements, animals, strengths.\n\nLevel up by feeding with shards: 4 feedings = 1 level (the price doubles every level). Breeding needs both parents at level %d.\n\nSell a creature you no longer need.\n\nNew creatures come from the genmod lab (galaxy map, a freed planet) and from hybreeding."],
+	"breed": ["Hybreeding", "Pick parent 1 on the left and parent 2 on the right (both level %d or higher - lower creatures level up right here: \"Feed\" in the list or in the lab - 4 feedings = 1 level, paid with shards). The child gets all elements of both parents (up to %d) and their strengths, plus +%d%% health and attack per extra element. The parents stay in your crew.\n\nEach breeding uses hybreeding energy (you get some for every freed planet; selling a creature here gives more). Sometimes a copy of a parent hatches instead of a hybrid - higher levels give a better chance.\n\nOnly one creature grows at a time; it keeps growing while the game is closed."],
+}
+
+
 func make_top_bar(parent: Control, current: String) -> void:
 	var bar := HBoxContainer.new()
 	bar.position = Vector2(16, 12)
@@ -278,16 +294,30 @@ func make_top_bar(parent: Control, current: String) -> void:
 	bar.add_child(info)
 	top_info = UI.label("", 16, UI.GOLD)
 	info.add_child(top_info)
+	# the page's own (i): what this page is for and how it works
+	if PAGE_INFO.has(current):
+		var pi: Array = PAGE_INFO[current]
+		var txt := str(pi[1])
+		if current == "army":
+			txt = txt % Game.BREED_MIN_LEVEL
+		elif current == "breed":
+			txt = txt % [Game.BREED_MIN_LEVEL, Game.MAX_ELEMENTS, int(Game.ELEMENT_BONUS * 100)]
+		var ib := UI.info_button(str(pi[0]), txt, UI.GOLD)
+		ib.custom_minimum_size = Vector2(34, 34)
+		var holder := CenterContainer.new()
+		holder.add_child(ib)
+		bar.add_child(holder)
 	# currencies, top right
 	var money := UI.panel(UI.GOLD)
 	(money.get_theme_stylebox("panel") as StyleBoxFlat).set_content_margin_all(8)
-	money.position = Vector2(1100, 12)
-	money.custom_minimum_size = Vector2(164, 0)
 	parent.add_child(money)
+	# (in the top right corner, with a margin: it grows to the left)
+	UI.pin_top_right(money, 16.0, 12.0)
 	var row: Array = UI.currency_row(22.0, 17)
 	money.add_child(row[0])
 	top_coins = row[1]
 	top_gems = row[2]
+	top_shards = row[3]
 	_update_top()
 
 
@@ -406,6 +436,7 @@ func _update_top() -> void:
 	if is_instance_valid(top_coins):
 		top_coins.text = str(Game.coins)
 		top_gems.text = str(Game.gems)
+		top_shards.text = Game.shards_text()
 	if Game.is_breeding():
 		var s := int(ceil(Game.breeding_left()))
 		txt += "  ·  Growing %d:%02d" % [s / 60, s % 60]

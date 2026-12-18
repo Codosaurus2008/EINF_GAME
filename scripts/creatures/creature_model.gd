@@ -42,6 +42,13 @@ var look_goal := Vector2.ZERO
 var gait := 0.0
 var stride := 0.22
 var step_speed := 1.6
+# the weapon (CreatureGear): {yaw, pitch, recoil | swing, muzzle, melee, el, rest_*} - empty when none
+var weapon: Dictionary = {}
+var aim_at := Vector3.INF           # world point the weapon aims at (INF: straight ahead)
+var aim_yaw := 0.0
+var aim_pitch := 0.0
+const HIT_T := 0.36                  # the moment of an attack when the blow lands / the shot leaves
+const AIM_YAW_MAX := 1.15
 
 
 func play(s: String) -> void:
@@ -76,6 +83,59 @@ func _process(delta: float) -> void:
 	_spin(delta)
 	_glows(delta)
 	_arcs(delta)
+	_weapon(delta)
+
+
+## Where shots leave the weapon (world); the creature's chest when it has no gun
+func muzzle_global() -> Vector3:
+	if weapon.has("muzzle") and is_instance_valid(weapon["muzzle"]):
+		return (weapon["muzzle"] as Node3D).global_position
+	return global_position + global_basis.y * size * 0.7 + global_basis.z * size * 0.3
+
+
+## The weapon follows the target (yaw around the body's up, pitch), charges before the shot
+## (glow), kicks back when it fires; melee weapons wind back and strike
+func _weapon(delta: float) -> void:
+	if not weapon.has("yaw"):
+		return
+	var yaw: Node3D = weapon["yaw"]
+	var pitch: Node3D = weapon["pitch"]
+	var want_yaw := 0.0
+	var want_pitch := 0.0
+	if aim_at != Vector3.INF and state != "defeat":
+		var par := yaw.get_parent() as Node3D
+		var lp := par.global_transform.affine_inverse() * aim_at - yaw.position
+		want_yaw = clampf(atan2(lp.x, lp.z), -AIM_YAW_MAX, AIM_YAW_MAX)
+		want_pitch = clampf(-atan2(lp.y, Vector2(lp.x, lp.z).length()), -0.6, 0.45)
+	var k := minf(1.0, delta * 7.0)
+	aim_yaw = lerp_angle(aim_yaw, want_yaw, k)
+	aim_pitch = lerpf(aim_pitch, want_pitch, k)
+	var st := state_t
+	var extra_pitch := 0.0
+	if state == "defeat":
+		extra_pitch = 0.6 * smoothstep(0.0, 1.0, st)
+	var r_yaw: Basis = weapon["rest_yaw"]
+	var r_pitch: Basis = weapon["rest_pitch"]
+	yaw.basis = r_yaw * Basis(Vector3.UP, aim_yaw)
+	if bool(weapon.get("melee", false)):
+		var sw: Node3D = weapon["swing"]
+		var a := 0.0
+		if state == "attack":
+			# wind back (raise), strike down through the target, recover
+			a = -1.1 * smoothstep(0.0, 0.3, st) * (1.0 - smoothstep(0.3, HIT_T, st)) + 0.9 * smoothstep(0.3, HIT_T, st) * (1.0 - smoothstep(0.55, 0.95, st))
+		else:
+			a = sin(t * 1.3) * 0.05
+		var r_sw: Basis = weapon["rest_swing"]
+		sw.basis = r_sw * Basis(Vector3.RIGHT, a)
+		pitch.basis = r_pitch * Basis(Vector3.RIGHT, aim_pitch * 0.5 + extra_pitch)
+	else:
+		var rc: Node3D = weapon["recoil"]
+		var kick := 0.0
+		if state == "attack" and st >= HIT_T:
+			kick = exp(-(st - HIT_T) * 14.0)
+		var lw := float(weapon.get("len", 0.5))
+		rc.position = Vector3(0, 0, -lw * 0.16 * kick)
+		pitch.basis = r_pitch * Basis(Vector3.RIGHT, aim_pitch - kick * 0.25 + extra_pitch)
 
 
 func _duration(s: String) -> float:
@@ -313,7 +373,7 @@ func _glows(_delta: float) -> void:
 	match state:
 		"defeat": dim = lerpf(1.0, 0.12, smoothstep(0.0, 1.2, state_t))
 		"special": boost = 2.2 * sin(clampf(state_t / 1.8, 0.0, 1.0) * PI)
-		"attack": boost = 0.8 * smoothstep(0.25, 0.4, state_t) * (1.0 - smoothstep(0.45, 0.9, state_t))
+		"attack": boost = 1.3 * smoothstep(0.05, HIT_T, state_t) * (1.0 - smoothstep(HIT_T, HIT_T + 0.3, state_t))   # charging up, then the release
 	for m: ShaderMaterial in glow_mats:
 		m.set_shader_parameter("dim", dim)
 		m.set_shader_parameter("boost", boost)

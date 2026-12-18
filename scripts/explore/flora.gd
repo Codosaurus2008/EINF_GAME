@@ -219,6 +219,27 @@ static func grass_mesh(rng: RandomNumberGenerator, tint: Color) -> ArrayMesh:
 	return c.mesh(foliage_mat("blade", tint, 0.14))
 
 
+## (Dec 18) A wide, low turf: ~34 short blades spread over about a metre, leaning every way -
+## laid edge to edge (the "turf" ground kind, close to you) they hide the bare ground completely
+static func turf_mesh(rng: RandomNumberGenerator, tint: Color) -> ArrayMesh:
+	var c := Cards.new()
+	var greens: Array = [Color(0.5, 0.8, 0.45), Color(0.62, 0.9, 0.5), Color(0.45, 0.75, 0.5), Color(0.75, 0.9, 0.5), Color(0.4, 0.62, 0.36)]
+	for i in rng.randi_range(30, 38):
+		var a := rng.randf() * TAU
+		var out := Vector3(cos(a), 0, sin(a))
+		var h := rng.randf_range(0.1, 0.26)
+		var lean := rng.randf_range(0.15, 0.7)
+		var up1 := (Vector3.UP + out * lean * 0.5).normalized()
+		var up2 := (Vector3.UP + out * lean * 1.5).normalized()
+		# spread over the whole disc (more towards the rim: no bald ring between turfs)
+		var base := out * sqrt(rng.randf()) * 0.5
+		var w := rng.randf_range(0.04, 0.08)
+		var col: Color = greens[rng.randi() % greens.size()] * rng.randf_range(0.85, 1.1)
+		c.add(base, up1, out.cross(Vector3.UP), w, h * 0.55, col)
+		c.add(base + up1 * h * 0.55, up2, out.cross(Vector3.UP), w * 0.7, h * 0.5, col.lightened(0.05))
+	return c.mesh(foliage_mat("blade", tint, 0.14))
+
+
 ## Tall dry savanna grass: a dense tuft of thin golden blades, some with seed heads
 static func savanna_grass_mesh(rng: RandomNumberGenerator, tint: Color, green := 0.0) -> ArrayMesh:
 	var c := Cards.new()
@@ -557,68 +578,104 @@ static func scatter(world: SphereWorld, mesh: Mesh, centre: Vector3, radius: flo
 # ================================================================== detailed jungle tree
 ## Curved trunk with bark, root flares, branches, leafy crowns and hanging vines.
 ## Returns [node, trunk radius].
+## A tropical rainforest tree (Dec 2026, worked out from real ones): a tall, straight, pale trunk
+## that only branches high up; big plank buttress roots - thin fins taller than you - around its
+## foot; a wide, flat umbrella crown of many leaf layers; woody lianas sagging from the crown to
+## the ground; bromeliads and ferns (epiphytes) sitting on the branches and the trunk; moss on
+## the lower trunk. Returns [node, trunk radius].
 static func jungle_tree(rng: RandomNumberGenerator, leaf_tint: Color) -> Array:
 	var n := Node3D.new()
-	var h := rng.randf_range(16.0, 28.0)
-	var r0 := rng.randf_range(0.7, 1.3)
-	var bk := bark()
-	# trunk: bent spine of tapered segments
-	var segs := 6
-	var bend := Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized() * rng.randf_range(0.6, 2.2)
+	var h := rng.randf_range(18.0, 30.0)
+	var r0 := rng.randf_range(0.6, 1.05)
+	var bk := bark_tinted(Color("#5e5444").lerp(Color("#7a7060"), rng.randf()))
+	var moss_m := bark_tinted(Color("#3a4a2a"))
+	# trunk: nearly straight, a slight lean; tapered segments
+	var segs := 7
+	var lean := Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized() * rng.randf_range(0.3, 1.4)
 	var pts: Array = []
 	for i in segs + 1:
 		var k := float(i) / segs
-		pts.append(Vector3(0, h * k, 0) + bend * k * k + Vector3(sin(k * 7.0) * 0.25, 0, cos(k * 5.0) * 0.25) * k)
+		pts.append(Vector3(0, h * k, 0) + lean * k * k + Vector3(sin(k * 5.0) * 0.12, 0, cos(k * 4.0) * 0.12) * k)
 	for i in segs:
 		var k0 := float(i) / segs
-		var ra := r0 * lerpf(1.0, 0.45, k0)
-		var rb := r0 * lerpf(1.0, 0.45, k0 + 1.0 / segs)
-		_limb(n, pts[i], pts[i + 1], rb, ra, bk, 10)
-	# root flares
-	for i in 4:
-		var a := TAU * i / 4.0 + rng.randf() * 0.6
+		var ra := r0 * lerpf(1.0, 0.5, k0)
+		var rb := r0 * lerpf(1.0, 0.5, k0 + 1.0 / segs)
+		_limb(n, pts[i], pts[i + 1], rb, ra, moss_m if i == 0 and rng.randf() < 0.7 else bk, 12)
+	# plank buttress roots: thin, tall fins that run out from the trunk and slope down to the ground
+	var fins := rng.randi_range(4, 6)
+	for i in fins:
+		var a := TAU * i / fins + rng.randf_range(-0.3, 0.3)
 		var out := Vector3(cos(a), 0, sin(a))
-		var root := _limb(n, out * r0 * 2.4 + Vector3(0, -0.2, 0), Vector3(0, 2.6, 0) + out * r0 * 0.3, r0 * 0.25, r0 * 0.08, bk, 6)
-		root.scale = Vector3(0.45, 1.0, 1.0)
-	# crowns and vines (all leaves in one mesh)
+		var reach := r0 * rng.randf_range(2.6, 4.2)
+		var tall := r0 * rng.randf_range(2.4, 3.8)
+		var fin := MeshInstance3D.new()
+		var pm := PrismMesh.new()
+		pm.left_to_right = 0.0                 # a right triangle: high at the trunk, down to the ground
+		pm.size = Vector3(reach, tall, r0 * 0.16)
+		fin.mesh = pm
+		fin.material_override = bk
+		n.add_child(fin)
+		fin.position = out * (reach * 0.5 + r0 * 0.35) + Vector3(0, tall * 0.5 - 0.15, 0)
+		fin.basis = Basis(Vector3.UP, -a)
+		# its foot runs on as a surface root
+		_limb(n, out * (reach + r0 * 0.2), out * (reach + r0 * rng.randf_range(1.0, 2.0)) + Vector3(0, -0.1, 0), r0 * 0.05, r0 * 0.1, bk, 6)
+	# the crown: branches only in the top fifth, spreading wide and nearly flat
 	var leaves := Cards.new()
 	var tops: Array = [pts[segs]]
-	for i in rng.randi_range(3, 5):
-		var k := rng.randf_range(0.6, 0.88)
-		var p0: Vector3 = pts[int(k * segs)]
-		var p1: Vector3 = pts[mini(int(k * segs) + 1, segs)]
-		var base := p0.lerp(p1, fmod(k * segs, 1.0))
-		var a := rng.randf() * TAU
-		var dir := Vector3(cos(a), rng.randf_range(0.5, 1.0), sin(a)).normalized()
-		var end := base + dir * rng.randf_range(4.0, 7.0)
-		_limb(n, base, end, r0 * 0.12, r0 * 0.28, bk, 7)
+	var branch_n := rng.randi_range(4, 6)
+	for i in branch_n:
+		var k := rng.randf_range(0.78, 0.94)
+		var base: Vector3 = pts[int(k * segs)].lerp(pts[mini(int(k * segs) + 1, segs)], fmod(k * segs, 1.0))
+		var a := TAU * i / branch_n + rng.randf_range(-0.4, 0.4)
+		var dir := Vector3(cos(a), rng.randf_range(0.25, 0.55), sin(a)).normalized()
+		var end := base + dir * rng.randf_range(5.0, 8.5)
+		_limb(n, base, end, r0 * 0.1, r0 * 0.26, bk, 8)
 		tops.append(end)
 	for tp: Vector3 in tops:
-		var cr := rng.randf_range(3.0, 5.0)
-		for j in 55:
+		var cr := rng.randf_range(3.5, 5.5)
+		# several flat layers of leaves: the umbrella
+		for j in 80:
 			var d := _rand_dir(rng)
-			d.y = d.y * 0.55 + 0.25
-			var p := tp + d * cr * rng.randf_range(0.35, 1.0)
-			var up := (d + Vector3.UP * 0.6).normalized()
-			leaves.add(p - up * 0.4, up, up.cross(_rand_dir(rng)), rng.randf_range(0.9, 1.5), rng.randf_range(1.4, 2.4), _shade(rng, 0.22))
-		# vines hanging from the crown
-		for v in rng.randi_range(1, 3):
-			var start := tp + Vector3(rng.randf_range(-cr, cr) * 0.7, -cr * 0.3, rng.randf_range(-cr, cr) * 0.7)
-			var l := rng.randf_range(5.0, 12.0)
-			var y := 0.6
-			while y < l:
-				var a2 := rng.randf() * TAU
-				var side := Vector3(cos(a2), 0, sin(a2))
-				leaves.add(start - Vector3(0, y, 0), (Vector3(0, -1, 0) + side * 0.8).normalized(), side.cross(Vector3.UP), 0.35, 0.55, _shade(rng))
-				y += rng.randf_range(0.45, 0.8)
+			d.y = d.y * 0.25 + 0.1
+			var p := tp + d * cr * rng.randf_range(0.3, 1.0)
+			var up := (d * 0.6 + Vector3.UP).normalized()
+			leaves.add(p - up * 0.3, up, up.cross(_rand_dir(rng)), rng.randf_range(0.9, 1.4), rng.randf_range(1.3, 2.2), _shade(rng, 0.2))
+	# lianas: woody ropes from the crown, sagging, down to the ground (some loop back up)
+	for v in rng.randi_range(2, 4):
+		var tp2: Vector3 = tops[rng.randi() % tops.size()]
+		var a3 := rng.randf() * TAU
+		var top_p := tp2 + Vector3(cos(a3), -0.6, sin(a3)) * rng.randf_range(1.5, 4.0)
+		var foot := Vector3(cos(a3), 0, sin(a3)) * rng.randf_range(r0 * 4.0, r0 * 9.0) + Vector3(0, -0.1, 0)
+		var sag := Vector3(cos(a3), 0, sin(a3)) * rng.randf_range(0.5, 2.0)
+		var prev := top_p
+		var thick := rng.randf_range(0.05, 0.11)
+		for q in range(1, 9):
+			var kq := float(q) / 8.0
+			var pq := top_p.lerp(foot, kq) + sag * sin(kq * PI) + Vector3(sin(kq * 9.0 + a3), 0, cos(kq * 7.0)) * 0.15
+			_limb(n, prev, pq, thick, thick * 1.05, bk, 5)
+			# a few leaves along it
+			if q % 2 == 0:
+				var sd := Vector3(cos(a3 + q), 0, sin(a3 + q))
+				leaves.add(pq, (sd + Vector3.DOWN * 0.4).normalized(), sd.cross(Vector3.UP), 0.4, 0.6, _shade(rng))
+			prev = pq
+	# epiphytes: bromeliad rosettes and small ferns on the branches and the upper trunk
+	for e in rng.randi_range(5, 9):
+		var on_trunk := rng.randf() < 0.4
+		var ep: Vector3
+		if on_trunk:
+			var ke := rng.randf_range(0.25, 0.75)
+			var a4 := rng.randf() * TAU
+			ep = (pts[int(ke * segs)] as Vector3) + Vector3(cos(a4), 0, sin(a4)) * r0 * lerpf(1.0, 0.5, ke)
+		else:
+			ep = tops[rng.randi() % tops.size()] + Vector3(rng.randf_range(-1, 1), -0.5, rng.randf_range(-1, 1))
+		var rs := rng.randf_range(0.25, 0.5)
+		for l in 7:
+			var a5 := TAU * l / 7.0 + rng.randf() * 0.3
+			var sd2 := Vector3(cos(a5), 0, sin(a5))
+			leaves.add(ep, (sd2 + Vector3.UP * 1.3).normalized(), sd2.cross(Vector3.UP), rs * 0.35, rs, Color(0.85, 1.0, 0.75) * _shade(rng, 0.15))
 	var lm := MeshInstance3D.new()
 	lm.mesh = leaves.mesh(foliage_mat("leaf", leaf_tint, 0.1))
 	n.add_child(lm)
-	# a few glowing bulbs (light at night)
-	for i in rng.randi_range(0, 3):
-		var tp2: Vector3 = tops[rng.randi() % tops.size()]
-		WorldProps.part(n, WorldProps.sphere(0.22, 10, 5), WorldProps.std(Color("#d6ff6b"), 0.4, 0.0, Color("#b6ff4b"), 2.2),
-			tp2 + Vector3(rng.randf_range(-2, 2), -2.5, rng.randf_range(-2, 2)))
 	return [n, r0]
 
 
@@ -788,6 +845,7 @@ static func cover(kind: String, rng: RandomNumberGenerator, tint: Color) -> Arra
 		"sun_dish": return [flower_mesh(rng, Color("#ffd24a")), "land", Vector2(1.0, 1.0)]
 		"flowers": return [flower_mesh(rng, tint), "land", Vector2(1.0, 1.0)]
 		"grass": return [grass_mesh(rng, tint), "land", Vector2(0.8, 1.5)]
+		"turf": return [turf_mesh(rng, tint), "land", Vector2(1.0, 1.0)]
 		"savanna_grass": return [savanna_grass_mesh(rng, tint, 0.05), "land", Vector2(1.0, 1.0)]
 		"reeds": return [reed_mesh(rng, tint), "land", Vector2(1.0, 1.0)]
 		"big_leaf": return [bigleaf_mesh(rng, tint), "land", Vector2(1.0, 1.0)]

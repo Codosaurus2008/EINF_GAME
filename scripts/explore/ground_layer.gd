@@ -11,6 +11,8 @@ extends Node3D
 ## kind: [where, smallest, biggest size (m), view distance (m), sink into the ground]
 ## where: land, shore, water, any, rock (prefers slopes), crack (only slopes)
 const KINDS := {
+	# (Dec 18) turf: a dense carpet close to you (only to 16 m: beyond that the ground's own colour)
+	"turf": ["carpet", 0.75, 1.05, 16.0, 0.0],
 	"grass": ["land", 0.14, 0.28, 30.0, 0.0], "tall_grass": ["land", 0.28, 0.5, 34.0, 0.0],
 	"broad_grass": ["land", 0.12, 0.24, 28.0, 0.0], "fern": ["land", 0.12, 0.24, 32.0, 0.0],
 	"bush": ["land", 0.12, 0.28, 50.0, 0.0], "wind_bush": ["land", 0.12, 0.26, 50.0, 0.0],
@@ -44,7 +46,9 @@ const KINDS := {
 	"sea_stones": ["water", 0.5, 1.1, 40.0, 0.04],
 }
 const CELL := 20.0               # patch size (m)
-const SIZE_K := 1.35             # final size of all ground detail (sizes in KINDS x 1.35, for the 60 cm explorer)
+const SIZE_K := 1.75             # final size of all ground detail (Dec 18: x1.3 for the bigger explorer)
+## (fewer of them, as they are bigger: the same ground cover with 40 % fewer triangles)
+const COUNT_K := 0.6
 const MARGIN := 12.0             # keep patches this much beyond their view distance
 const G := 17                    # height samples along a patch (about 1.2 m apart)
 
@@ -100,10 +104,16 @@ func _dir(f: int, a: float, b: float) -> Vector3:
 
 
 var jobs: Array = []             # [key, f, i, j, kind index, node, height grid]
-const WORK_US := 2500           # µs per frame for filling patches (measured, not counted)
+const WORK_US := 2000           # µs per frame for filling patches (measured, not counted)
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("ground_layer", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	if world == null:
 		return
 	_work()
@@ -217,7 +227,7 @@ func _fill_kind(node: Node3D, f: int, i: int, j: int, k: Array, hs: Array, seed_
 	var kind: String = k[0]
 	var spec: Array = KINDS[kind]
 	var where: String = spec[0]
-	var want := int(area * float(k[1]))
+	var want := int(area * float(k[1]) * (1.0 if spec[0] == "carpet" else COUNT_K))
 	var list: Array = []
 	var has_water := not world.terrain.rivers.is_empty() or not world.terrain.lakes.is_empty()
 	var zones_k: Array = k[4]
@@ -267,6 +277,8 @@ func _fill_kind(node: Node3D, f: int, i: int, j: int, k: Array, hs: Array, seed_
 				ok = has_water and world.terrain.lake_surface(d2) > h + 0.6
 			"land", "crack":
 				ok = (not has_sea or h > wl + 0.15) and not (lava and h < wl + 0.4) and slope < 0.9
+			"carpet":
+				ok = (not has_sea or h > wl + 0.35) and slope < 1.1
 			"rock":
 				ok = (not has_sea or h > wl - 4.0) and not (lava and h < wl + 0.4)
 			"shore":
@@ -303,6 +315,8 @@ func _fill_kind(node: Node3D, f: int, i: int, j: int, k: Array, hs: Array, seed_
 				keep = clampf((slope - 0.15) * 2.5, 0.0, 1.0) * (0.4 + nz)
 			"any":
 				keep = 0.35 + nz * 0.65
+			"carpet":
+				keep = 1.0 - clampf((slope - 0.6) * 2.0, 0.0, 0.9)
 		if rng.randf() > keep:
 			continue
 		var sz := rng.randf_range(float(spec[1]), float(spec[2])) * SIZE_K
@@ -329,6 +343,6 @@ func _fill_kind(node: Node3D, f: int, i: int, j: int, k: Array, hs: Array, seed_
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_end = float(spec[3])
 		mmi.visibility_range_end_margin = 6.0
-		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED  # (Dec 16: fading drew it see-through - a separate shader the driver compiled mid-game, a freeze)
 		node.add_child(mmi)
 	return want

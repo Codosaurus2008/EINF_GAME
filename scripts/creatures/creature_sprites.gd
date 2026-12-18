@@ -11,7 +11,8 @@ const KEEP := 2.0              # seconds a picture lives without being shown
 static var _inst: CreatureSprites = null
 
 var entries := {}              # key -> {vp, model, pose, used, px}
-var queue: Array = []          # requests waiting to be built: [key, u, px]
+var queue: Array = []          # requests waiting to be built: [key, u, px, base key]
+var best := {}                 # base key (the creature without the picture size) -> key of its picture
 var order: Array = []
 var turn := 0
 var clock := 0.0
@@ -47,15 +48,24 @@ static func draw(ci: CanvasItem, u: Dictionary, c: Vector2, r: float, facing: fl
 	var me := inst()
 	var px := px_for(r)
 	var species: Array = u["species"]
-	var key := "%s|%s|%s|%d|%d" % [str(u.get("id", 0)), ",".join(species), str(u.get("umbra", false)), tier_of(u), px]
+	var bkey := "%s|%s|%s|%d|%s" % [str(u.get("id", 0)), ",".join(species), str(u.get("umbra", false)), tier_of(u), ",".join(u.get("dna", []))]
+	var key := "%s|%d" % [bkey, px]
 	if not me.entries.has(key):
-		var waiting := false
-		for q: Array in me.queue:
-			if q[0] == key:
-				waiting = true
-		if not waiting:
-			me.queue.append([key, u, px])
-		return false
+		# a picture of this creature in another size is used meanwhile (scaled): a creature
+		# walking nearer or further on the 3D board never vanishes or flickers. A new one is
+		# only made when the old one is clearly too small (or there is none yet).
+		var have := str(me.best.get(bkey, ""))
+		var have_ok := have != "" and me.entries.has(have)
+		if not have_ok or int(me.entries[have]["px"]) * 1.45 < px:
+			var waiting := false
+			for q: Array in me.queue:
+				if q[0] == key:
+					waiting = true
+			if not waiting:
+				me.queue.append([key, u, px, bkey])
+		if not have_ok:
+			return false
+		key = have
 	var e: Dictionary = me.entries[key]
 	e["used"] = me.clock
 	var p := pose if pose != "" else "idle"
@@ -82,7 +92,7 @@ func _process(delta: float) -> void:
 	var built := 0
 	while not queue.is_empty() and built < 2:
 		var q: Array = queue.pop_front()
-		_build(str(q[0]), q[1], int(q[2]))
+		_build(str(q[0]), q[1], int(q[2]), str(q[3]))
 		built += 1
 	# forget pictures nobody shows any more
 	for key in entries.keys():
@@ -91,6 +101,8 @@ func _process(delta: float) -> void:
 			(e["vp"] as SubViewport).queue_free()
 			entries.erase(key)
 			order.erase(key)
+			if str(best.get(e["bkey"], "")) == key:
+				best.erase(e["bkey"])
 	# re-render a few pictures per frame, in turn
 	if order.is_empty():
 		return
@@ -100,7 +112,7 @@ func _process(delta: float) -> void:
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
-func _build(key: String, u: Dictionary, px: int) -> void:
+func _build(key: String, u: Dictionary, px: int, bkey: String) -> void:
 	var vp := SubViewport.new()
 	vp.size = Vector2i(px, px)
 	vp.transparent_bg = true
@@ -130,7 +142,7 @@ func _build(key: String, u: Dictionary, px: int) -> void:
 		c = c.lerp(Color(CreatureLook.kit(e)["glow"]), 0.5)
 	rim.light_color = c
 	vp.add_child(rim)
-	var model := CreatureForge.build(u["species"], int(u.get("id", 0)), bool(u.get("umbra", false)), tier_of(u))
+	var model := CreatureForge.build(u["species"], int(u.get("id", 0)), bool(u.get("umbra", false)), tier_of(u), AnimalTraits.dna_of(u), BattleActors.role_of(u))
 	vp.add_child(model)
 	# side-on three-quarter view, the creature looking to the right of the picture
 	var box := CreatureStage.bounds(model)
@@ -143,5 +155,9 @@ func _build(key: String, u: Dictionary, px: int) -> void:
 	var dir := Vector3(-1.0, 0.32, 0.55).normalized()
 	cam.position = look + dir * 6.0
 	cam.look_at(look, Vector3.UP)
-	entries[key] = {"vp": vp, "model": model, "pose": "idle", "used": clock, "px": px}
+	entries[key] = {"vp": vp, "model": model, "pose": "idle", "used": clock, "px": px, "bkey": bkey}
 	order.append(key)
+	# the biggest picture of the creature is the one used for every size
+	var old := str(best.get(bkey, ""))
+	if old == "" or not entries.has(old) or int(entries[old]["px"]) < px:
+		best[bkey] = key

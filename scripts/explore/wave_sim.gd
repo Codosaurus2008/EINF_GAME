@@ -32,6 +32,7 @@ var fmats: Array = []
 var fcur := 0
 var shift := Vector2.ZERO          # cells the area moved since the last step
 var ready_k := false
+var delayed: Array = []            # pushes that come later: [seconds left, position, strength, radius]
 var reset_n := 2                   # steps that still clear the water (start / jump to a new place)
 
 
@@ -116,18 +117,45 @@ func _cell(p: Vector3) -> Vector2:
 
 
 ## A push on the water at p: strength in metres (0.02 a hand .. 0.6 a crash), radius in metres
-func disturb(p: Vector3, strength: float, radius: float) -> void:
-	if drops.size() >= MAX_DROPS or strength <= 0.0:
+## (negative strength = the water is pushed UP). A real splash does not just make a dent: the
+## dent is rimmed by a ring of raised water (crown), then the water rushes back into the hole
+## and shoots up in a jet, which falls back and dents the surface again - all of it makes
+## rings that run out over the sea.
+func disturb(p: Vector3, strength: float, radius: float, rebound := true) -> void:
+	if drops.size() >= MAX_DROPS - 1 or absf(strength) < 0.0005:
 		return
 	var cell := _cell(p)
 	if cell.x < 2.0 or cell.y < 2.0 or cell.x > RES - 2.0 or cell.y > RES - 2.0:
 		return
-	drops.append([cell, maxf(radius / SIZE * RES, 1.2), clampf(strength, 0.0, 0.8)])
+	var rc := maxf(radius / SIZE * RES, 1.2)
+	drops.append([cell, rc, clampf(strength, -0.8, 0.8)])
+	if rebound and strength >= 0.02 and delayed.size() < 16:
+		drops.append([cell, rc * 2.3, -strength * 0.3])                   # the raised rim
+		delayed.append([0.1 + strength * 0.35, p, -strength * 0.7, radius * 0.6])    # the jet
+		delayed.append([0.35 + strength * 0.7, p, strength * 0.4, radius * 0.9])     # it falls back
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("wave_sim", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	if world == null or world.water == null:
 		return
+	var di := 0
+	while di < delayed.size():
+		var e: Array = delayed[di]
+		e[0] = float(e[0]) - delta
+		if float(e[0]) <= 0.0:
+			var ep: Vector3 = e[1]
+			var es := float(e[2])
+			var er := float(e[3])
+			delayed.remove_at(di)
+			disturb(ep, es, er, false)
+		else:
+			di += 1
 	var cam := world.viewer
 	if cam.length() < 1.0:
 		return
@@ -267,11 +295,11 @@ void fragment() {
 			+ unpack(cell(uv + vec2(0.0, px.y)).rg) + unpack(cell(uv - vec2(0.0, px.y)).rg);
 		// the wave equation (c = 0.22: ring waves run at about 5-6 m/s, so a capsule surfing
 		// faster than that draws a V-shaped wake like a boat), a little damping
-		float hn = (2.0 * h - hp + 0.22 * (n - 4.0 * h)) * 0.9982;
+		float hn = (2.0 * h - hp + 0.22 * (n - 4.0 * h)) * 0.9996;
 		// pushes (splashes, strokes, wakes)
 		for (int i = 0; i < 24; i++) {
 			vec4 d = drops[i];
-			if (d.w <= 0.0) { continue; }
+			if (abs(d.w) < 0.0001) { continue; }
 			float r = length(UV - d.xy) / max(d.z, 0.0001);
 			hn -= d.w * exp(-r * r * 2.0);
 		}
@@ -283,7 +311,7 @@ void fragment() {
 			if (lc.x > 0.0 && lc.y > 0.0 && lc.x < 1.0 && lc.y < 1.0) {
 				float depth = texture(depth_map, lc).r * 24.0 - 4.0;
 				if (depth < 0.05) { hn = 0.0; h = 0.0; }
-				else if (depth < 0.6) { hn *= 0.92; }
+				else if (depth < 0.6) { hn *= 0.97; }
 			}
 		}
 		// the edges of the area absorb the waves (no reflection from the edge)
@@ -342,7 +370,7 @@ void fragment() {
 		float nb = (foam_at(uv + vec2(px.x, 0.0)) + foam_at(uv - vec2(px.x, 0.0))
 			+ foam_at(uv + vec2(0.0, px.y)) + foam_at(uv - vec2(0.0, px.y))) * 0.25;
 		// spreads out a little and fades over several seconds
-		f = max(mix(f, nb, 0.07) * 0.992 - 0.0015, 0.0);   // (gone after about 3 s)
+		f = max(mix(f, nb, 0.07) * 0.994 - 0.001, 0.0);   // (gone after about 5 s)
 		// new foam: wakes, splashes
 		for (int i = 0; i < 24; i++) {
 			vec4 d = drops[i];

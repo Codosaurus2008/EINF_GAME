@@ -10,6 +10,7 @@ var look: Node3D
 var ring: Node3D = null
 var wheel: Node3D = null
 var t := 0.0
+var full := false              # a full mine stops (the wheel stands still) until you collect
 
 
 func setup(planet_id: String, i: int, planet_accent: Color) -> void:
@@ -30,7 +31,9 @@ func prompt() -> String:
 	var b := building()
 	if b.is_empty():
 		return "Inspect building site"
-	return str(PlanetDev.BUILDINGS[b["type"]]["name"])
+	if bool(b.get("damaged", false)):
+		return "Shard Mine (wrecked)"
+	return "Shard Mine (full!)" if full else "Shard Mine" 
 
 
 func interact(screen: Node) -> void:
@@ -64,6 +67,16 @@ func refresh() -> void:
 		WorldProps.part(look, WorldProps.cyl(0.35, 0.35, 30.0, 12), ExploreShaders.material("holo", {"color": Color(0.2, 0.85, 1.0, 0.18), "stripes": 8.0}), Vector3(0, 15.3, 0))
 	else:
 		_build_mine(metal, brass)
+		if bool(b.get("damaged", false)):
+			# wrecked: the headframe leans over, the wheel stands still, a red warning light
+			look.rotation = Vector3(0.12, 0, 0.3)
+			wheel = null
+			var warn := OmniLight3D.new()
+			warn.light_color = Color(1.0, 0.15, 0.1)
+			warn.light_energy = 2.0
+			warn.omni_range = 7.0
+			warn.position = Vector3(0, 3.0, 0)
+			look.add_child(warn)
 	WorldProps.solid_cyl(look, 2.3, 0.5, Vector3(0, 0.1, 0))
 
 
@@ -91,6 +104,10 @@ func _build_mine(metal: StandardMaterial3D, brass: StandardMaterial3D) -> void:
 	# boiler with a lamp
 	WorldProps.part(look, WorldProps.cyl(0.4, 0.4, 1.0, 12), brass, Vector3(-1.4, 0.7, 0.8))
 	WorldProps.part(look, WorldProps.sphere(0.12, 8, 4), WorldProps.std(Color("#ffcc66"), 0.3, 0.0, Color("#ffaa33"), 3.0), Vector3(-1.4, 1.3, 0.8))
+	# solid: you bump into the headframe, the boiler and the crystal heap (no walking through)
+	WorldProps.solid_box(look, Vector3(2.2, 4.6, 1.6), Vector3(0, 2.3, -0.3))
+	WorldProps.solid_cyl(look, 0.45, 1.2, Vector3(-1.4, 0.6, 0.8))
+	WorldProps.solid_cyl(look, 0.45, 0.8, Vector3(1.4, 0.4, 0.9))
 	var l := OmniLight3D.new()
 	l.light_color = crystal
 	l.omni_range = 5.0
@@ -100,9 +117,17 @@ func _build_mine(metal: StandardMaterial3D, brass: StandardMaterial3D) -> void:
 
 
 func _process(delta: float) -> void:
+	var _pt := Time.get_ticks_usec()
+	_update_frame(delta)
+	Prof.add("build_site", _pt)
+
+
+func _update_frame(delta: float) -> void:
 	t += delta
 	if ring:
 		ring.rotation.y += delta * 0.8
 		ring.position.y = 1.3 + sin(t * 1.5) * 0.12
-	if wheel:
+	if wheel and int(t * 2.0) != int((t - delta) * 2.0):
+		full = Game.mine_stock(pid) >= Game.mine_cap(Game.planet_index(pid))
+	if wheel and not full:
 		wheel.rotation.x += delta * 1.5
