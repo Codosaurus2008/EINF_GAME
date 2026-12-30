@@ -116,9 +116,16 @@ static func describe(field: Dictionary) -> Array:
 		return out
 	var w: Dictionary = WEATHER.get(str(field["weather"]), WEATHER["clear"])
 	out.append(["%s  ·  %s" % [str(field.get("wname", w["name"])), TIMES[str(field["time"])]["name"]], UI.CYAN])
+	# (Dec 24: weather and time of day added up - Solara stood there twice)
+	var sum := {}
 	for e: Array in effects(field):
-		var v := float(e[2])
-		out.append(["%s %s" % [_el_name(str(e[0])), _effect_text(str(e[1]), v)], UI.GREEN if v >= 0.0 else UI.ORANGE])
+		var key := "%s|%s" % [str(e[0]), str(e[1])]
+		sum[key] = float(sum.get(key, 0.0)) + float(e[2])
+	for key: String in sum:
+		var v := float(sum[key])
+		if absf(v) < 0.005:
+			continue
+		out.append(["%s %s" % [_el_name(key.get_slice("|", 0)), _effect_text(key.get_slice("|", 1), v)], UI.GREEN if v >= 0.0 else UI.ORANGE])
 	if w.has("burn"):
 		out.append(["The ground burns: everyone without Sun or Solara loses %.1f%% health a second" % (float(w["burn"]) * 100.0), UI.ORANGE])
 	return out

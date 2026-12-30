@@ -38,7 +38,7 @@ func _init() -> void:
 	env.background_color = Color("#141629")
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#8a8fc0")
+	env.ambient_light_color = Color("#a09f9a")
 	env.ambient_light_energy = 0.35
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
@@ -56,7 +56,7 @@ func _init() -> void:
 	key.rotation = Vector3(deg_to_rad(-48), deg_to_rad(-35), 0)
 	vp.add_child(key)
 	var fill := DirectionalLight3D.new()
-	fill.light_color = Color("#9fb8ff")
+	fill.light_color = Color("#c3ccd0")
 	fill.light_energy = 0.3
 	fill.rotation = Vector3(deg_to_rad(-20), deg_to_rad(120), 0)
 	vp.add_child(fill)
@@ -112,14 +112,29 @@ func set_creature(m: CreatureModel) -> void:
 
 ## Box around everything the creature is made of (its rest pose)
 static func bounds(m: Node3D) -> AABB:
+	if m.has_meta("box"):
+		return m.get_meta("box")
 	var box := AABB()
 	var first := true
+	var all := PackedVector3Array()
 	for n in m.find_children("*", "MeshInstance3D", true, false):
 		var mi := n as MeshInstance3D
 		if mi.mesh == null or mi.mesh is ImmediateMesh:
 			continue
 		var xf := m.global_transform.affine_inverse() * mi.global_transform
 		var b := xf * mi.get_aabb()
+		if mi.skin != null and mi.get_node_or_null(mi.skeleton) is Skeleton3D:
+			# (Dec 24) an animated mesh: where its points really are now, not the wide box it is culled with
+			var sb := _skinned(mi, mi.get_node(mi.skeleton))
+			if sb.size == Vector3.ZERO:
+				continue
+			b = xf * sb
+			all.append_array(xf * _pts)
+		else:
+			var bc := b.get_center()
+			for q in 8:
+				var g := TAU * q / 8.0
+				all.append(bc + Vector3(cos(g) * b.size.x * 0.5, 0, sin(g) * b.size.z * 0.5))
 		if first:
 			box = b
 			first = false
@@ -127,7 +142,78 @@ static func bounds(m: Node3D) -> AABB:
 			box = box.merge(b)
 	if first:
 		return AABB(Vector3(-0.5, 0, -0.5), Vector3(1, 1, 1))
+	# how far it really reaches sideways from its middle (a round glass has to hold it)
+	var mid := box.get_center()
+	var far := 0.0
+	for p in all:
+		far = maxf(far, Vector2(p.x - mid.x, p.z - mid.z).length())
+	m.set_meta("reach", far)
+	m.set_meta("box", box)             # (Dec 25: measured once - it reads every point of the model)
 	return box
+
+
+static var _pts := PackedVector3Array()
+
+## The box around a sample of an animated mesh's points in the pose it has now
+static func _skinned(mi: MeshInstance3D, sk: Skeleton3D) -> AABB:
+	var few: Array = mi.mesh.get_meta("few", [])
+	if few.is_empty():
+		few = sample(Geo.arrays(mi.mesh, 0))
+		mi.mesh.set_meta("few", few)
+	var v: PackedVector3Array = few[0]
+	if v.is_empty():
+		return AABB()
+	var bo: PackedInt32Array = few[1]
+	var we: PackedFloat32Array = few[2]
+	var st := bo.size() / v.size()
+	var pose: Array[Transform3D] = []
+	for i in mi.skin.get_bind_count():
+		var bn := mi.skin.get_bind_bone(i)
+		if bn < 0:
+			bn = sk.find_bone(mi.skin.get_bind_name(i))
+		pose.append((sk.get_bone_global_pose(bn) if bn >= 0 else Transform3D.IDENTITY) * mi.skin.get_bind_pose(i))
+	var out := AABB()
+	var first := true
+	_pts = PackedVector3Array()
+	for i in v.size():
+		var p := Vector3.ZERO
+		var sum := 0.0
+		for j in st:
+			var w := we[i * st + j]
+			if w > 0.0 and bo[i * st + j] < pose.size():
+				p += (pose[bo[i * st + j]] * v[i]) * w
+				sum += w
+		if sum < 0.5:
+			continue
+		p /= sum
+		_pts.append(p)
+		if first:
+			out = AABB(p, Vector3.ZERO)
+			first = false
+		else:
+			out = out.expand(p)
+	return out
+
+
+## (Dec 27) About 700 points of an animated mesh with their bones: taken once, then every creature made of the same
+## parts is measured without asking the graphics chip for them (only points that belong to a triangle - parts of
+## the animal may be cut away)
+static func sample(arr: Array) -> Array:
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	if v.is_empty() or arr[Mesh.ARRAY_BONES] == null:
+		return [PackedVector3Array(), PackedInt32Array(), PackedFloat32Array()]
+	var bo: PackedInt32Array = arr[Mesh.ARRAY_BONES]
+	var we: PackedFloat32Array = arr[Mesh.ARRAY_WEIGHTS]
+	var st := bo.size() / v.size()
+	var ix: Variant = arr[Mesh.ARRAY_INDEX]
+	var n: int = (ix as PackedInt32Array).size() if ix != null else v.size()
+	var o := [PackedVector3Array(), PackedInt32Array(), PackedFloat32Array()]
+	for q in range(0, n, maxi(1, n / 700)):
+		var i: int = ix[q] if ix != null else q
+		o[0].append(v[i])
+		o[1].append_array(bo.slice(i * st, i * st + st))
+		o[2].append_array(we.slice(i * st, i * st + st))
+	return o
 
 
 func play(s: String) -> void:

@@ -11,7 +11,7 @@ extends RefCounted
 ## tilt (degrees the spine points up), hunch.  legs / head / back / tail / arms: part styles.
 ## girth: how this element changes the body of a hybrid.  metal: [colour, patina, roughness].
 const KITS := {
-	"pebble": {"people": "Scrapper",
+	"pebble": {"people": "Cragram",
 		"pal": {"body": Color("#8c7a66"), "belly": Color("#d2b98e"), "head": Color("#5d5852"), "limb": Color("#6f5846"), "armor": Color("#9a5434"), "horn": Color("#efe0be"), "fin": Color("#b8875a"), "accent": Color("#ffb347"), "dark": Color("#2a2420")},
 		"skin": Color("#7d6c5a"), "second": Color("#b09a7c"), "mark": Color("#4a3c30"), "glow": Color("#ffb347"),
 		"pattern": 7, "pattern_scale": 3.0, "rough": 0.92, "bumps": 0.55, "sheen": 0.0,
@@ -19,7 +19,7 @@ const KITS := {
 		"frame": {"len": 1.15, "chest": 0.44, "waist": 0.31, "hip": 0.37, "hip_h": 0.58, "square": 0.45, "lumps": 0.22, "tilt": 12.0, "hunch": 0.22},
 		"girth": 1.05, "legs": "stout4", "head": "scrap_jaw", "back": "scrap_stack", "tail": "club", "arms": "scrap_claw",
 		"slot_love": {"arms": 3, "back": 2, "head": 1}},
-	"glacia": {"people": "Frostling",
+	"glacia": {"people": "Rimetusk",
 		"pal": {"body": Color("#2c5fb0"), "belly": Color("#5fe0d4"), "head": Color("#d4f2ff"), "limb": Color("#6650c0"), "armor": Color("#9fe8ff"), "horn": Color("#f2fdff"), "fin": Color("#8a7ae8"), "accent": Color("#6ff8ff"), "dark": Color("#1a1a4a")},
 		"skin": Color("#a9d6ee"), "second": Color("#eef8ff"), "mark": Color("#4f8fd8"), "glow": Color("#6fe3ff"),
 		"pattern": 8, "pattern_scale": 6.0, "rough": 0.25, "bumps": 0.1, "sheen": 0.25,
@@ -27,7 +27,7 @@ const KITS := {
 		"frame": {"len": 0.95, "chest": 0.3, "waist": 0.18, "hip": 0.24, "hip_h": 1.05, "square": 0.15, "lumps": 0.04, "tilt": 48.0, "hunch": 0.05},
 		"girth": 0.9, "legs": "stilt2", "head": "crest", "back": "crystal_spines", "tail": "blade", "arms": "ice_scythe",
 		"slot_love": {"back": 3, "head": 2, "tail": 2}},
-	"mycelia": {"people": "Sporekin",
+	"mycelia": {"people": "Capwarden",
 		"pal": {"body": Color("#7c3aa0"), "belly": Color("#f0b450"), "head": Color("#e2589c"), "limb": Color("#25a69c"), "armor": Color("#ff7ab8"), "horn": Color("#f6d27a"), "fin": Color("#9be05a"), "accent": Color("#a8ff6b"), "dark": Color("#2a1236")},
 		"skin": Color("#6e3f80"), "second": Color("#ead2a8"), "mark": Color("#d27ae0"), "glow": Color("#7dffcf"),
 		"pattern": 1, "pattern_scale": 5.0, "rough": 0.7, "bumps": 0.45, "sheen": 0.1,
@@ -35,7 +35,7 @@ const KITS := {
 		"frame": {"len": 1.15, "chest": 0.42, "waist": 0.38, "hip": 0.52, "hip_h": 0.36, "square": 0.0, "lumps": 0.35, "tilt": 6.0, "hunch": 0.12},
 		"girth": 1.1, "legs": "roots", "head": "hood", "back": "mushroom_grove", "tail": "hyphae", "arms": "",
 		"slot_love": {"back": 3, "head": 2, "tail": 1}},
-	"aquora": {"people": "Tidefolk",
+	"aquora": {"people": "Tidewink",
 		"pal": {"body": Color("#1d62a8"), "belly": Color("#eef6f2"), "head": Color("#27a8a0"), "limb": Color("#2f8a62"), "armor": Color("#ff7a5a"), "horn": Color("#ffd0b8"), "fin": Color("#ff8a66"), "accent": Color("#ffd84a"), "dark": Color("#0a2440")},
 		"skin": Color("#2c6f9e"), "second": Color("#d8f0ee"), "mark": Color("#0f3556"), "glow": Color("#7ff5ff"),
 		"pattern": 4, "pattern_scale": 9.0, "rough": 0.3, "bumps": 0.05, "sheen": 0.7,
@@ -43,7 +43,7 @@ const KITS := {
 		"frame": {"len": 1.5, "chest": 0.32, "waist": 0.27, "hip": 0.2, "hip_h": 0.62, "square": 0.0, "lumps": 0.02, "tilt": 4.0, "hunch": 0.0},
 		"girth": 0.95, "legs": "flipper4", "head": "angler", "back": "dorsal_fin", "tail": "fluke", "arms": "",
 		"slot_love": {"tail": 3, "head": 2, "back": 1}},
-	"verdis": {"people": "Thornback",
+	"verdis": {"people": "Stiltmane",
 		"pal": {"body": Color("#3f8a2e"), "belly": Color("#c4d46a"), "head": Color("#215a2a"), "limb": Color("#74502c"), "armor": Color("#5c3a20"), "horn": Color("#a8321e"), "fin": Color("#93e04a"), "accent": Color("#ff5fa8"), "dark": Color("#18260e")},
 		"skin": Color("#4c6a2c"), "second": Color("#a8b06a"), "mark": Color("#2a3814"), "glow": Color("#d6ff6b"),
 		"pattern": 6, "pattern_scale": 5.0, "rough": 0.85, "bumps": 0.3, "sheen": 0.0,
@@ -51,7 +51,7 @@ const KITS := {
 		"frame": {"len": 1.5, "chest": 0.3, "waist": 0.24, "hip": 0.31, "hip_h": 0.48, "square": 0.3, "lumps": 0.12, "tilt": 6.0, "hunch": 0.08},
 		"girth": 0.92, "legs": "insect6", "head": "beak", "back": "thorn_ridge", "tail": "root_whip", "arms": "mantis",
 		"slot_love": {"back": 2, "arms": 2, "tail": 1}},
-	"ferrum": {"people": "Forgeborn",
+	"ferrum": {"people": "Emberfang",
 		"pal": {"body": Color("#3d4250"), "belly": Color("#6a2c1c"), "head": Color("#b07a40"), "limb": Color("#b8643a"), "armor": Color("#2a2d36"), "horn": Color("#d2a050"), "fin": Color("#8a3a1a"), "accent": Color("#ffb347"), "dark": Color("#141418")},
 		"skin": Color("#3b2d27"), "second": Color("#6a4c3c"), "mark": Color("#ff5a1a"), "glow": Color("#ff7a1a"),
 		"pattern": 3, "pattern_scale": 3.5, "rough": 0.75, "bumps": 0.3, "sheen": 0.0,
@@ -59,7 +59,7 @@ const KITS := {
 		"frame": {"len": 0.8, "chest": 0.5, "waist": 0.42, "hip": 0.42, "hip_h": 0.72, "square": 0.55, "lumps": 0.1, "tilt": 66.0, "hunch": 0.0},
 		"girth": 1.22, "legs": "pillar2", "head": "helm", "back": "chimneys", "tail": "cable", "arms": "piston",
 		"slot_love": {"arms": 3, "back": 3, "head": 1}},
-	"voltara": {"people": "Arcwing",
+	"voltara": {"people": "Stormcolt",
 		"pal": {"body": Color("#262256"), "belly": Color("#7a54e8"), "head": Color("#151a40"), "limb": Color("#3a3478"), "armor": Color("#cf7a3e"), "horn": Color("#ffe066"), "fin": Color("#4a6ae8"), "accent": Color("#fff36b"), "dark": Color("#0c0c22")},
 		"skin": Color("#2a2654"), "second": Color("#6b5fd8"), "mark": Color("#fff36b"), "glow": Color("#fff36b"),
 		"pattern": 9, "pattern_scale": 4.0, "rough": 0.4, "bumps": 0.05, "sheen": 0.3,
@@ -67,7 +67,7 @@ const KITS := {
 		"frame": {"len": 1.1, "chest": 0.26, "waist": 0.15, "hip": 0.17, "hip_h": 1.05, "square": 0.0, "lumps": 0.0, "tilt": 14.0, "hunch": 0.0},
 		"girth": 0.85, "legs": "talons", "head": "sleek", "back": "wings", "tail": "forked_coil", "arms": "",
 		"slot_love": {"back": 4, "head": 1, "tail": 1}},
-	"solara": {"people": "Lumen",
+	"solara": {"people": "Heliolion",
 		"pal": {"body": Color("#e6ac3a"), "belly": Color("#fff2cc"), "head": Color("#fffaf0"), "limb": Color("#5e3e26"), "armor": Color("#fff8e6"), "horn": Color("#ffd24a"), "fin": Color("#ff9a3a"), "accent": Color("#ffffff"), "dark": Color("#3a2410")},
 		"skin": Color("#efe2c4"), "second": Color("#fffaf0"), "mark": Color("#ffcf4a"), "glow": Color("#ffe9a0"),
 		"pattern": 5, "pattern_scale": 4.0, "rough": 0.3, "bumps": 0.0, "sheen": 0.35,
@@ -328,25 +328,25 @@ void fragment() { ALBEDO = color.rgb; }
 
 static func _shader(kind: String) -> Shader:
 	if not _shaders.has(kind):
-		var s := Shader.new()
+		var code := ""
 		match kind:
 			"skin":
-				s.code = "shader_type spatial;\nrender_mode cull_back;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "")
+				code = "shader_type spatial;\nrender_mode cull_back;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "")
 			"skin_clear":
-				s.code = "shader_type spatial;\nrender_mode blend_mix, cull_back, depth_draw_always;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "ALPHA = clamp(alpha + fres * 0.5 + m * 0.2, 0.0, 1.0);")
+				code = "shader_type spatial;\nrender_mode blend_mix, cull_back, depth_draw_always;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "ALPHA = clamp(alpha + fres * 0.5 + m * 0.2, 0.0, 1.0);")
 			"skin_2side":
-				s.code = "shader_type spatial;\nrender_mode cull_disabled;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "").replace("void fragment() {\n\tfloat edge;", "void fragment() {\n\tif (!FRONT_FACING) { NORMAL = -NORMAL; }\n\tfloat edge;")
+				code = "shader_type spatial;\nrender_mode cull_disabled;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "").replace("void fragment() {\n\tfloat edge;", "void fragment() {\n\tif (!FRONT_FACING) { NORMAL = -NORMAL; }\n\tfloat edge;")
 			"membrane":
-				s.code = "shader_type spatial;\nrender_mode blend_mix, cull_disabled, depth_draw_always;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "ALPHA = clamp(alpha + fres * 0.3 + m * 0.3, 0.0, 1.0);").replace("void fragment() {\n\tfloat edge;", "void fragment() {\n\tif (!FRONT_FACING) { NORMAL = -NORMAL; }\n\tfloat edge;")
+				code = "shader_type spatial;\nrender_mode blend_mix, cull_disabled, depth_draw_always;\n" + SKIN_BODY.replace("ALPHA_PLACEHOLDER", "ALPHA = clamp(alpha + fres * 0.3 + m * 0.3, 0.0, 1.0);").replace("void fragment() {\n\tfloat edge;", "void fragment() {\n\tif (!FRONT_FACING) { NORMAL = -NORMAL; }\n\tfloat edge;")
 			"metal":
-				s.code = METAL
+				code = METAL
 			"glow":
-				s.code = GLOW
+				code = GLOW
 			"eye":
-				s.code = EYE
+				code = EYE
 			"outline":
-				s.code = OUTLINE
-		_shaders[kind] = s
+				code = OUTLINE
+		_shaders[kind] = ShaderStore.of(code)
 	return _shaders[kind]
 
 

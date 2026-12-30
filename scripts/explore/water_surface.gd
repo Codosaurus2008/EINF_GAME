@@ -37,9 +37,9 @@ const TSUNAMIS := 2
 # (a real tsunami keeps its energy over long distances), and behind the steep front the sea
 # stays high for a long time (~30 s) - long enough to run over a whole low island
 const TSU_SPREAD := 140.0       # (also in WATER_BODY) distance (m) over which the height drops to ~70 %
-const TSU_LONG := 20.0          # length of the high water behind the front (x the width; ~20 s)
-const TSU_HOLD := 0.85          # how high the water stays behind the front
-const TSU_BACK := 70.0          # where the wave ends behind the front (x the width)
+const TSU_LONG := 9.0           # length of the high water behind the front (x the width; ~20 s)
+const TSU_HOLD := 0.52          # how high the water stays behind the front
+const TSU_BACK := 26.0          # where the wave ends behind the front (x the width)
 ## (Dec 2026) before the wave the sea draws back from the shore: a broad trough runs ahead of
 ## the front, out to TSU_AHEAD widths, TSU_DRAW of the wave's height deep (most in shallow water,
 ## so the beaches fall dry and the sea retreats before the wall comes in)
@@ -68,34 +68,48 @@ var global_tex: ImageTexture
 var global_row := 0             # rows re-baked (-1 = done)
 
 
-func setup(w: SphereWorld) -> void:
+## (Dec 26) The same sea can also stand where there is none: the monsoon flood of Verdis. Then it has a
+## level of its own; it rises and falls (sunk = how much lower than that it stands right now)
+var own := NAN
+var sunk := 0.0
+
+
+func _depth(d: Vector3) -> float:
+	return world.terrain.sea_depth(d) if is_nan(own) else own - world.terrain.height(d)
+
+
+func set_sunk(m: float) -> void:
+	sunk = m
+	water_r = world.radius + own - m
+	set_param("sunk", m)
+	set_param("water_r", water_r)
+
+
+func setup(w: SphereWorld, level := NAN, colours := []) -> void:
 	world = w
-	water_r = w.water_radius()
+	own = level
+	water_r = w.water_radius() if is_nan(level) else w.radius + level
 	ExploreShaders.ensure_globals()      # (the sea reads the flood texture sw_flood*)
 	for i in RIPPLES:
 		ripples.append(Vector4(0, 0, 0, -100.0))
 		ripple_p.append(Vector4.ZERO)
 	var depth_tex := _bake_global()
 	global_tex = depth_tex
-	near_img = Image.create(NEAR_TEX, NEAR_TEX, false, Image.FORMAT_L8)
+	near_img = Image.create(NEAR_TEX, NEAR_TEX, false, Image.FORMAT_RH)
 	near_img.fill(Color(1, 1, 1))
 	near_tex = ImageTexture.create_from_image(near_img)
-	var look := w.water_look()
+	var look: Array = w.water_look() if colours.is_empty() else colours
 	var common := {"deep": look[1], "shallow": look[0], "far_col": look[2], "sky_col": w.biome["sky_top"],
 		"horizon_col": w.biome["sky_horizon"], "water_r": water_r, "depth_map": depth_tex,
-		"near_depth": near_tex, "near_half": NEAR_HALF}
+		"near_depth": near_tex, "near_half": NEAR_HALF, "rip": Looks.ripple3(), "lat": Looks.tex("lattice")}
 	near_mat = ShaderMaterial.new()
-	near_mat.shader = Shader.new()
-	near_mat.shader.code = "shader_type spatial;\n#define NEAR\n" + WATER_BODY
+	near_mat.shader = ShaderStore.of("shader_type spatial;\n#define NEAR\n" + WATER_BODY)
 	far_mat = ShaderMaterial.new()
-	far_mat.shader = Shader.new()
-	far_mat.shader.code = "shader_type spatial;\n" + WATER_BODY
+	far_mat.shader = ShaderStore.of("shader_type spatial;\n" + WATER_BODY)
 	near_under = ShaderMaterial.new()
-	near_under.shader = Shader.new()
-	near_under.shader.code = "shader_type spatial;\n#define NEAR\n#define UNDER\n" + WATER_BODY
+	near_under.shader = ShaderStore.of("shader_type spatial;\n#define NEAR\n#define UNDER\n" + WATER_BODY)
 	far_under = ShaderMaterial.new()
-	far_under.shader = Shader.new()
-	far_under.shader.code = "shader_type spatial;\n#define UNDER\n" + WATER_BODY
+	far_under.shader = ShaderStore.of("shader_type spatial;\n#define UNDER\n" + WATER_BODY)
 	near_mat.next_pass = near_under
 	far_mat.next_pass = far_under
 	for k: String in common:
@@ -108,25 +122,30 @@ func setup(w: SphereWorld) -> void:
 	var sm := SphereMesh.new()
 	sm.radius = water_r
 	sm.height = water_r * 2.0
-	sm.radial_segments = 256
-	sm.rings = 128
+	sm.radial_segments = 144
+	sm.rings = 72
 	far.mesh = sm
 	far.material_override = far_mat
 	far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(far)
 	# the near patch: a disc of rings, dense in the middle
 	patch = MeshInstance3D.new()
-	patch.mesh = _disc(128, 256)
-	_patch_tsu = _disc(180, 360, 1.7)     # (built now, behind the loading screen)
+	patch.mesh = _disc(100, 200)
 	patch.material_override = near_mat
 	patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	patch.extra_cull_margin = 40.0
 	add_child(patch)
+	if not is_nan(level):
+		return
 	# real wave physics around the camera (wave equation on the graphics card)
 	sim = WaveSim.new()
 	sim.name = "WaveSim"
 	add_child(sim)
 	sim.setup(w)
+	breaker = Breaker.new()
+	add_child(breaker)
+	breaker.setup(w, self)
+	breaker.mat.set_shader_parameter("depth_map", depth_tex)
 
 
 ## Unit disc in the XZ plane: rings get further apart towards the edge (adaptive resolution)
@@ -165,13 +184,19 @@ func _disc(rings: int, segs: int, curve := 2.3) -> ArrayMesh:
 func _bake_global() -> ImageTexture:
 	var wd := 192
 	var ht := 96
-	var img := Image.create(wd, ht, false, Image.FORMAT_L8)
+	var img := Image.create(wd, ht, false, Image.FORMAT_RH)
+	if not is_nan(own):
+		# (a flood: worked out while the warning runs, not while the planet loads)
+		img.fill(Color(0.3, 0, 0))
+		global_row = -1
+		global_img = img
+		return ImageTexture.create_from_image(img)
 	for y in ht:
 		var lat := (0.5 - (y + 0.5) / ht) * PI
 		for x in wd:
 			var lon := ((x + 0.5) / wd - 0.5) * TAU
 			var d := Vector3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon))
-			var depth := world.terrain.sea_depth(d)
+			var depth := _depth(d)
 			img.set_pixel(x, y, Color(clampf((depth - DEPTH_MIN) / DEPTH_SPAN, 0.0, 1.0), 0, 0))
 	global_img = img
 	return ImageTexture.create_from_image(img)
@@ -191,7 +216,7 @@ func _rebake_global() -> void:
 		var x := global_col
 		var lon := ((x + 0.5) / wd - 0.5) * TAU
 		var d := Vector3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon))
-		var depth := world.terrain.sea_depth(d)
+		var depth := _depth(d)
 		global_img.set_pixel(x, y, Color(clampf((depth - DEPTH_MIN) / DEPTH_SPAN, 0.0, 1.0), 0, 0))
 		global_col += 1
 		if global_col >= wd:
@@ -309,6 +334,30 @@ func tsunami_height(p: Vector3, depth := INF) -> float:
 	return sum
 
 
+## The tsunamis of this moment as plain numbers, for the flood simulation on its own thread:
+## [origin, how far the front has come, length, height x fading] of each
+func tsunami_state() -> Array:
+	var out: Array = []
+	for i in TSUNAMIS:
+		var age := world.t - tsu[i].w
+		if tsu[i].w >= -50.0 and age >= 0.0:
+			out.append([Vector3(tsu[i].x, tsu[i].y, tsu[i].z).normalized(), age * tsu_p[i].y, tsu_p[i].z, tsu_p[i].x * exp(-age * tsu_p[i].y / 1650.0)])
+	return out
+
+
+## tsunami_height() from such a state (u: direction from the planet's middle)
+static func tsunami_height_in(state: Array, u: Vector3, wr: float, depth: float) -> float:
+	var sum := 0.0
+	for q: Array in state:
+		var r := acos(clampf(u.dot(q[0]), -1.0, 1.0)) * wr
+		var l: float = q[2]
+		var x := r - float(q[1])
+		if x > l * TSU_AHEAD or x < -l * TSU_BACK:
+			continue
+		sum += float(q[3]) * sqrt(TSU_SPREAD / (TSU_SPREAD + r)) * clampf(pow(10.0 / maxf(depth, 1.0), 0.25), 1.0, 1.8) * _tsu_prof(x, l, _tsu_shallow(depth))
+	return sum
+
+
 func _tsu_amp(i: int, r: float, age: float, depth: float) -> float:
 	var a := tsu_p[i].x * sqrt(TSU_SPREAD / (TSU_SPREAD + r)) * exp(-age * tsu_p[i].y / 1650.0)
 	return a * clampf(pow(10.0 / maxf(depth, 1.0), 0.25), 1.0, 1.8)
@@ -322,12 +371,11 @@ static func _tsu_shallow(depth: float) -> float:
 ## The shape across the wave: a steep front with the sea drawn back ahead of it, a long back
 static func _tsu_prof(x: float, l: float, shallow := 1.0) -> float:
 	if x > 0.0:
-		var a1 := x / (0.6 * l)
-		var dd := smoothstep(0.3 * l, 1.6 * l, x) * (1.0 - smoothstep(4.5 * l, TSU_AHEAD * l, x))
-		return exp(-a1 * a1) - TSU_DRAW * shallow * dd
-	var a2 := x / (2.2 * l)
+		# (Dec 23: the wall itself is the Breaker's mesh; the sea only draws back in front of it)
+		return -TSU_DRAW * shallow * (1.0 - smoothstep(4.5 * l, TSU_AHEAD * l, x)) * smoothstep(0.0, 0.25 * l, x)
+	# ... and stands higher behind it for a while
 	var a3 := x / (TSU_LONG * l)
-	return maxf(exp(-a2 * a2), TSU_HOLD * exp(-a3 * a3))
+	return TSU_HOLD * exp(-a3 * a3) * smoothstep(0.0, -1.3 * l, x)
 
 
 var _spray_t := 0.0
@@ -336,7 +384,7 @@ func _tsunami_spray(delta: float) -> void:
 	_spray_t -= delta
 	if _spray_t > 0.0 or tsunami_count() == 0:
 		return
-	_spray_t = 0.25
+	_spray_t = 0.12
 	var view := world.viewer
 	if view.length() < 1.0:
 		return
@@ -348,7 +396,7 @@ func _tsunami_spray(delta: float) -> void:
 		var o := Vector3(tsu[i].x, tsu[i].y, tsu[i].z).normalized()
 		var front := age * tsu_p[i].y
 		var r_view := acos(clampf(vu.dot(o), -1.0, 1.0)) * water_r
-		if absf(r_view - front) > 90.0 or front < 5.0:
+		if absf(r_view - front) > 90.0 or front < 5.0 or world.dry_at != Vector3.ZERO and absf(r_view - front) < 14.0:
 			continue
 		# points on the crest line, around the direction towards the viewer
 		var toward := (vu - o * vu.dot(o)).normalized()
@@ -360,8 +408,9 @@ func _tsunami_spray(delta: float) -> void:
 			var dep := world.terrain.sea_depth(cp)
 			if dep < 0.5:
 				continue
-			var top := cp * (water_r + tsunami_height(cp * water_r, dep))
-			Effects.spray(world, top, cp, dirc, clampf(tsu_p[i].x * 0.6, 0.6, 2.4))
+			var hh := tsu_p[i].x * sqrt(TSU_SPREAD / (TSU_SPREAD + front)) * clampf(pow(10.0 / maxf(dep, 1.0), 0.25), 1.0, 1.35)
+			# off the lip, and boiling up where it falls
+			Effects.spray(world, cp * (water_r + hh * randf_range(0.85, 1.05)), cp, dirc if k < 2 else -dirc, clampf(tsu_p[i].x * 0.5, 0.6, 2.4))
 
 
 ## Is a tsunami still to reach the point p (or passing it) within `dist` metres of its front?
@@ -458,15 +507,85 @@ func _wind_k(i: int) -> float:
 	return (base + chop_k * 1.2) / maxf(0.1 + wave_k * 1.1, 0.25) * 0.55
 
 
+## The big waves for the shader: turns per metre along the two axes of the map, where each is now, height
+var _gw := PackedVector4Array()
+func _waves() -> void:
+	_gw.resize(LENS.size())
+	for i in LENS.size():
+		var k: float = TAU / LENS[i]
+		_gw[i] = Vector4(cos(ANGS[i]) * k, sin(ANGS[i]) * k, fmod(i * 1.93 - world.t * sqrt(9.8 * k), TAU), calm * float(HS[i]) * (1.0 if i < 4 else _wind_k(i)))
+	set_param("gw", _gw)
+
+
+## Only the rings that are still under way go to the graphics chip, and only when there are any
+var _rings_n := -1
+var _blasts_n := -1
+func _rings() -> void:
+	var a := PackedVector4Array()
+	var b := PackedVector4Array()
+	for i in RIPPLES:
+		var age := world.t - ripples[i].w
+		if ripple_p[i].x > 0.0 and age >= 0.0 and age < 7.0:
+			a.append(ripples[i])
+			b.append(ripple_p[i])
+	if a.size() > 0:
+		_np("ripples", a)
+		_np("ripple_p", b)
+	if a.size() != _rings_n:
+		_rings_n = a.size()
+		_np("ripple_n", _rings_n)
+	var c := PackedVector4Array()
+	var d := PackedVector4Array()
+	for i in blasts.size():
+		if blast_p[i].x > 0.0 and world.t - blasts[i].w < 25.0:
+			c.append(blasts[i])
+			d.append(blast_p[i])
+	if c.size() > 0:
+		_np("blasts", c)
+		_np("blast_p", d)
+	if c.size() != _blasts_n:
+		_blasts_n = c.size()
+		_np("blast_n", _blasts_n)
+
+
 ## How much the crests are pinched together (0 = round sine waves .. 1 = crests just breaking)
 func steepness() -> float:
 	return clampf(0.5 + wave_k * 0.35 + chop_k * 0.15, 0.0, 0.92)
 
 
 ## All wave trains at the calm-water point w: Vector4(sideways movement xyz, height)
+## (Dec 26) The waves need a flat map of the sea: metres along the wind and across it. It is measured with
+## two axes that stay the same for everything around you (before, every point used its own axes, square to
+## its own up - and lay at 0, 0 on its own map: no wave, no ripple had a place, the whole sea only heaved
+## up and down as one). When you have moved 45 m on, the map is laid anew, while the waves die down for a
+## moment.
+var ax1 := Vector3.RIGHT
+var ax2 := Vector3.FORWARD
+var anchor := Vector3.ZERO
+var calm := 0.0
+
+
+func _lay_map(up: Vector3, delta: float) -> void:
+	var far_off := anchor == Vector3.ZERO or up.angle_to(anchor) * water_r > 45.0
+	calm = move_toward(calm, 0.0 if far_off else 1.0, delta * 0.9)
+	if far_off and calm <= 0.001:
+		anchor = up
+		var wd := WIND.normalized()
+		if world.weather != null and world.weather.wind_dir.length() > 0.1:
+			wd = world.weather.wind_dir.normalized()
+		wd -= up * wd.dot(up)
+		ax1 = wd.normalized() if wd.length() > 0.15 else SphereTerrain.surface_basis(up, 0.0).x
+		ax2 = up.cross(ax1).normalized()
+		set_param("ax1", ax1)
+		set_param("ax2", ax2)
+	set_param("calm", calm)
+
+
 func _gerstner(w: Vector3, up: Vector3, amp: float, open_sea: float, steep: float) -> Vector4:
-	var wd := (WIND.normalized() - up * WIND.normalized().dot(up)).normalized()
+	var wd := (ax1 - up * ax1.dot(up)).normalized()
 	var sd := up.cross(wd)
+	var mx := w.dot(ax1)
+	var my := w.dot(ax2)
 	var h := 0.0
 	var disp := Vector3.ZERO
 	var now := world.t
@@ -474,8 +593,8 @@ func _gerstner(w: Vector3, up: Vector3, amp: float, open_sea: float, steep: floa
 		var dir: Vector3 = wd * cos(float(ANGS[i])) + sd * sin(float(ANGS[i]))
 		var k := TAU / float(LENS[i])
 		var om := sqrt(9.8 * k)
-		var ph := w.dot(dir) * k - now * om + i * 1.93
-		var a := float(HS[i]) * amp * (open_sea if i < 2 else 1.0) * (1.0 if i < 4 else _wind_k(i))
+		var ph := (mx * cos(float(ANGS[i])) + my * sin(float(ANGS[i]))) * k - now * om + i * 1.93
+		var a := calm * float(HS[i]) * amp * (open_sea if i < 2 else 1.0) * (1.0 if i < 4 else _wind_k(i))
 		var q := minf(steep / (k * maxf(a, 0.0001) * 10.0), 1.0)
 		h += a * sin(ph)
 		disp += dir * (q * a * cos(ph))
@@ -486,7 +605,7 @@ func _gerstner(w: Vector3, up: Vector3, amp: float, open_sea: float, steep: floa
 func wave_height(p: Vector3) -> float:
 	var up := p.normalized()
 	var w := up * water_r
-	var depth := world.water_level - world.terrain.height(up)
+	var depth := world.water_level - world.terrain.height(up) if is_nan(own) else _depth(up) - sunk
 	var shoal := clampf(depth / 3.0, 0.0, 1.0)
 	var amp := (0.06 + wave_k * 0.95) * lerpf(0.06, 1.0, shoal)
 	var open_sea := clampf(depth / 12.0, 0.0, 1.0)
@@ -500,7 +619,22 @@ func wave_height(p: Vector3) -> float:
 		d -= up * d.dot(up)
 		w0 = w - d
 	var th := tsunami_height(p, depth) if tsunami_count() > 0 else 0.0
-	return _gerstner(w0, up, amp, open_sea, steep).w + blast_height(p) + th
+	var h := _gerstner(w0, up, amp, open_sea, steep).w + blast_height(p) + th
+	if breaker != null and breaker.visible:
+		# (Dec 26: the wall itself, too - whatever floats is lifted over it)
+		h = maxf(h, breaker.wall_at(p).x)
+	return h
+
+
+## The water of a tsunami takes along what floats in it (m/s)
+func drag(p: Vector3) -> Vector3:
+	if breaker == null or not breaker.visible:
+		return Vector3.ZERO
+	var k := breaker.wall_at(p).y
+	return breaker.way(p) * tsu_speed * 0.72 * k * k if k > 0.0 else Vector3.ZERO
+
+
+var tsu_speed := 0.0
 
 
 ## Point on the moving water surface above / below p
@@ -514,8 +648,7 @@ func _process(delta: float) -> void:
 	Prof.add("water_surface", _pt)
 
 
-var _patch_tsu: Mesh = null
-var _patch_calm: Mesh = null
+var breaker: Breaker
 
 
 func _update_frame(delta: float) -> void:
@@ -528,19 +661,36 @@ func _update_frame(delta: float) -> void:
 	var alt := absf(cam.length() - water_r)
 	# the fine patch lies under the camera; higher up it covers more
 	var pr := clampf(45.0 + alt * 1.6, 45.0, 260.0)
-	# a tsunami coming: the fine patch reaches far out, so the wall of water is drawn smooth and
-	# steep all the way to the horizon (on the coarse far sea it was a row of pyramids)
-	# (Dec 16) and a more even grid then: the 8 m wide front got only 3-5 m between vertices far
-	# out, its crest was a jagged line; this one has ~1.5 m out to 100 m (only while a wave runs)
-	if tsunami_count() > 0:
-		pr = maxf(pr, 230.0)
-		if _patch_tsu == null:
-			_patch_tsu = _disc(180, 360, 1.7)
-		if patch.mesh != _patch_tsu:
-			_patch_calm = patch.mesh
-			patch.mesh = _patch_tsu
-	elif _patch_calm != null and patch.mesh != _patch_calm:
-		patch.mesh = _patch_calm
+	# the surface seen from below is only drawn while the camera is at or under the water
+	# (Dec 26: really there - it used to be drawn whenever you stood within 2.5 m of the sea's level, which cost as
+	# much again as the sea itself, and drew a dark line along the horizon: behind it the water lies "above" you)
+	var low := cam.length() < water_r + maxf(wave_height(cam), 0.0) + 0.3
+	if low != (near_mat.next_pass != null):
+		near_mat.next_pass = near_under if low else null
+		far_mat.next_pass = far_under if low else null
+	# the wall of water of the nearest tsunami
+	var bi := -1
+	var bd := INF
+	for i in TSUNAMIS:
+		if tsu[i].w > -50.0 and world.t >= tsu[i].w:
+			var fr := (world.t - tsu[i].w) * tsu_p[i].y
+			var gap := absf(acos(clampf(up.dot(Vector3(tsu[i].x, tsu[i].y, tsu[i].z).normalized()), -1.0, 1.0)) * water_r - fr)
+			if gap < bd:
+				bd = gap
+				bi = i
+	if bi >= 0:
+		var age2 := world.t - tsu[bi].w
+		var fr2 := age2 * tsu_p[bi].y
+		# (it rises out of the sea at the start and sinks back at the end)
+		tsu_speed = tsu_p[bi].y
+		# (Dec 26) you sit in the capsule: on its last metres the wave is the flood that lifts you, its white
+		# water does not run through the cabin
+		var gone := 1.0
+		if world.dry_at != Vector3.ZERO:
+			gone = smoothstep(9.0, 18.0, absf(acos(clampf(world.dry_at.normalized().dot(Vector3(tsu[bi].x, tsu[bi].y, tsu[bi].z).normalized()), -1.0, 1.0)) * water_r - fr2))
+		breaker.follow(Vector3(tsu[bi].x, tsu[bi].y, tsu[bi].z), fr2, tsu_p[bi].x * sqrt(TSU_SPREAD / (TSU_SPREAD + fr2)) * exp(-fr2 / 1650.0) * smoothstep(0.0, 30.0, fr2) * (1.0 - smoothstep(PI * water_r * 0.86, PI * water_r * 0.97, fr2)) * gone)
+	elif breaker != null and breaker.visible:
+		breaker.visible = false
 	var c := up * water_r
 	# (scaled along the patch's OWN axes: Basis.scaled() scales along the world axes, which squashed
 	# the round patch into a narrow strip everywhere except at the poles - and the far sea leaves
@@ -550,10 +700,8 @@ func _update_frame(delta: float) -> void:
 	_rebake_global()
 	set_param("patch_c", c)
 	set_param("patch_r", pr)
-	_np("ripples", ripples)
-	_np("ripple_p", ripple_p)
-	_np("blasts", blasts)
-	_np("blast_p", blast_p)
+	_waves()
+	_rings()
 	_tsunami_spray(delta)
 	# old tsunamis that have crossed the sea or died down are dropped
 	for i in TSUNAMIS:
@@ -563,11 +711,7 @@ func _update_frame(delta: float) -> void:
 				tsu[i] = Vector4(0, 0, 0, -100.0)
 	set_param("tsu", tsu)
 	set_param("tsu_p", tsu_p)
-	# the wind sets the waves' direction
-	var wind_v := Vector3(1.0, 0.0, 0.3).normalized()
-	if world.weather != null and world.weather.wind_dir.length() > 0.1:
-		wind_v = world.weather.wind_dir.normalized()
-	_np("wind_dir", wind_v)
+	_lay_map(up, delta)
 	_near_depth(up)
 
 
@@ -588,7 +732,7 @@ func _near_depth(up: Vector3) -> void:
 		for x in NEAR_TEX:
 			var lp := near_new_c + near_new_t1 * ((x + 0.5) / NEAR_TEX - 0.5) * NEAR_HALF * 2.0 \
 				+ near_new_t2 * ((y + 0.5) / NEAR_TEX - 0.5) * NEAR_HALF * 2.0
-			var depth := world.terrain.sea_depth(lp.normalized())
+			var depth := _depth(lp.normalized())
 			near_img.set_pixel(x, y, Color(clampf((depth - DEPTH_MIN) / DEPTH_SPAN, 0.0, 1.0), 0, 0))
 		near_job += 1
 	if near_job >= NEAR_TEX:
@@ -620,9 +764,9 @@ render_mode blend_mix, cull_disabled, depth_draw_always, world_vertex_coords, sh
 // the sun's glitter, the sky reflection and the light through the waves are added by hand)
 // tsunami shape: the same numbers as WaterSurface.TSU_* (CPU)
 const float TSU_SPREAD = 140.0;
-const float TSU_LONG = 20.0;
-const float TSU_HOLD = 0.85;
-const float TSU_BACK = 70.0;
+const float TSU_LONG = 9.0;
+const float TSU_HOLD = 0.52;
+const float TSU_BACK = 26.0;
 const float TSU_AHEAD = 9.0;
 const float TSU_DRAW = 0.45;
 uniform vec4 deep : source_color = vec4(0.03, 0.19, 0.31, 1.0);
@@ -637,7 +781,9 @@ uniform float clarity = 0.7;
 uniform float day = 1.0;
 uniform float now = 0.0;
 uniform float water_r = 100.0;
-uniform vec3 wind_dir = vec3(1.0, 0.0, 0.3);
+uniform vec3 ax1 = vec3(1.0, 0.0, 0.0);      // the flat map of the sea around you (WaterSurface._lay_map)
+uniform vec3 ax2 = vec3(0.0, 0.0, 1.0);
+uniform float calm = 1.0;
 uniform vec3 patch_c = vec3(0.0);
 uniform float patch_r = 50.0;
 uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
@@ -648,6 +794,14 @@ uniform vec3 near_t1 = vec3(1.0, 0.0, 0.0);
 uniform vec3 near_t2 = vec3(0.0, 0.0, 1.0);
 uniform float near_half = 40.0;
 uniform float near_on = 0.0;
+uniform float sunk = 0.0;       // (a flood that rises: how much lower than its highest level it stands)
+uniform float silt = 0.0;       // the muddy water of a flood: bands of silt and lines of scum in the current
+uniform float cabin = 0.0;      // you sit in the capsule: no water in there
+uniform sampler3D rip : filter_linear, repeat_enable;       // small waves, worked out before (Looks.ripple3)
+uniform sampler2D lat : filter_linear, repeat_enable;       // random numbers on a net (the corners of vnoise)
+uniform vec4 gw[10];            // the big waves: turns per metre along the two axes of the map, where they are now, height
+uniform int ripple_n = 0;       // so many rings are under way (the first ones of the list)
+uniform int blast_n = 0;
 uniform vec4 ripples[24];
 uniform vec4 ripple_p[24];
 uniform vec4 blasts[4];
@@ -661,6 +815,8 @@ uniform vec3 sim_t1 = vec3(1.0, 0.0, 0.0);
 uniform vec3 sim_t2 = vec3(0.0, 0.0, 1.0);
 uniform float sim_size = 64.0;
 uniform float sim_on = 0.0;
+
+vec2 flat2(vec3 p) { return vec2(dot(p, ax1), dot(p, ax2)); }
 
 // ---- the simulated (physical) waves and foam around the camera, 16-bit packed pictures
 float unpack16(vec2 c) {
@@ -726,6 +882,9 @@ vec4 flood_w(vec3 p) {
 
 varying vec3 wp;      // calm-water point (the waves are computed from it)
 varying vec3 wpd;     // where that water is now (moved sideways by the waves)
+varying vec3 v_geo;   // the drawn surface itself
+varying vec3 v_g;     // the slope of the long waves here ...
+varying vec2 v_hp;    // ... their height, and how much they draw the water together
 
 float depth_at(vec3 p) {
 	vec3 d = normalize(p);
@@ -740,13 +899,7 @@ float depth_at(vec3 p) {
 			dg = mix(dg, dn, smoothstep(0.0, 0.08, edge));
 		}
 	}
-	return dg;
-}
-
-// (see WaterSurface._wind_k: the small waves made by the light wind never go flat)
-float wind_k_s(int i) {
-	float base = i < 7 ? 2.0 : 3.0;
-	return (base + chop * 1.2) / max(0.1 + wave * 1.1, 0.25) * 0.55;
+	return dg - sunk;
 }
 
 float steep_k() { return clamp(0.5 + wave * 0.35 + chop * 0.15, 0.0, 0.92); }
@@ -755,44 +908,61 @@ float steep_k() { return clamp(0.5 + wave * 0.35 + chop * 0.15, 0.0, 0.92); }
 // moves in a circle, so crests are sharp and narrow and troughs wide and flat. Returns the
 // height; disp = sideways movement, slope = the tilt of the surface, pinch = how much the water
 // is bunched together (small on sharp crests: foam and light there).
-float gerstner(vec3 p, vec3 up, float amp, float open_sea, float steep, out vec3 disp, out vec3 slope, out float pinch) {
-	vec3 wd = normalize(wind_dir - up * dot(wind_dir, up));
+// (Dec 26: turns, speeds and places of the trains are worked out once per picture (WaterSurface._waves), and
+// the long trains only at the corners of the net - the light needs them no finer; `from` .. `to` = which)
+void gerstner(vec3 p, vec3 up, float amp, float open_sea, float steep, int from, int to, inout vec3 disp, inout vec3 slope, inout vec2 hp) {
+	vec3 wd = normalize(ax1 - up * dot(ax1, up));
 	vec3 sd = cross(up, wd);
-	float lens[10] = float[10](62.0, 39.0, 25.0, 16.0, 10.3, 6.6, 4.2, 2.7, 1.75, 1.12);
-	float angs[10] = float[10](0.05, 0.42, -0.36, 0.8, -0.7, 1.15, -1.05, 0.3, -1.45, 1.6);
-	float hs[10] = float[10](0.5, 0.4, 0.3, 0.2, 0.13, 0.085, 0.055, 0.034, 0.02, 0.012);
-	float h = 0.0;
-	disp = vec3(0.0);
-	slope = vec3(0.0);
-	pinch = 1.0;
+	vec2 m = flat2(p);
 	for (int i = 0; i < 10; i++) {
-		vec3 dir = wd * cos(angs[i]) + sd * sin(angs[i]);
-		float k = 6.2831853 / lens[i];
-		float om = sqrt(9.8 * k);
-		float ph = dot(p, dir) * k - now * om + float(i) * 1.93;
-		float a = hs[i] * amp * (i < 2 ? open_sea : 1.0) * (i < 4 ? 1.0 : wind_k_s(i));
-		float q = min(steep / (k * max(a, 0.0001) * 10.0), 1.0);
-		float s = sin(ph);
-		float c = cos(ph);
-		h += a * s;
-		disp += dir * (q * a * c);
-		slope += dir * (k * a * c);
-		pinch -= q * k * a * s;
+		if (i < from) { continue; }
+		if (i >= to) { break; }
+		vec4 w = gw[i];
+		float ph = dot(m, w.xy) + w.z;
+		float a = w.w * amp * (i < 2 ? open_sea : 1.0);
+		float k = length(w.xy);
+		float qk = min(steep * 0.1 / max(a, 0.0001), k);
+		float s = sin(ph) * a;
+		float c = cos(ph) * a;
+		vec3 dir = wd * w.x + sd * w.y;              // (times k)
+		hp.x += s;
+		disp += dir * (qk / (k * k) * c);
+		slope += dir * c;
+		hp.y -= qk * s;
 	}
-	return h;
+}
+
+// small value noise (for breaking the foam up into lacy patches and streaks)
+float hash2(vec2 p) { uvec2 q = uvec2(ivec2(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
+// (Dec 26: the four corners of a cell are read as one point of a small picture - the most used piece of the sea)
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = p - i;
+	f = f * f * (3.0 - 2.0 * f);
+	return textureLod(lat, (i + f + 0.5) / 256.0, 0.0).r;
+}
+
+// (Dec 23) sea foam as it really lies on the water: a torn net of thin threads with holes that
+// closes to white where there is a lot of it. k = how much (0..1); q in metres
+float lacy(vec2 q, float k) {
+	if (k < 0.02) { return 0.0; }
+	q += vec2(vnoise(q * 0.55 + 3.1), vnoise(q * 0.55 + 17.7)) * 2.4;
+	float a = 1.0 - abs(vnoise(q * 0.9) * 2.0 - 1.0);
+	float b = 1.0 - abs(vnoise(q * 2.3 + 7.3) * 2.0 - 1.0);
+	float c = vnoise(q * 7.0 - 4.0);
+	float w = a * 0.46 + b * 0.36 + c * 0.18;
+	float t = 1.02 - k * 0.72;
+	return smoothstep(t, t + 0.16, w) * (0.55 + 0.45 * k);
 }
 
 // the shape across a tsunami (the same as WaterSurface._tsu_prof): the sea drawn back ahead,
 // a steep front, a long high back
 float tsu_prof(float x, float l, float sh) {
 	if (x > 0.0) {
-		float a1 = x / (0.6 * l);
-		float dd = smoothstep(0.3 * l, 1.6 * l, x) * (1.0 - smoothstep(4.5 * l, TSU_AHEAD * l, x));
-		return exp(-a1 * a1) - TSU_DRAW * sh * dd;
+		return -TSU_DRAW * sh * (1.0 - smoothstep(4.5 * l, TSU_AHEAD * l, x)) * smoothstep(0.0, 0.25 * l, x);
 	}
-	float a2 = x / (2.2 * l);
 	float a3 = x / (TSU_LONG * l);
-	return max(exp(-a2 * a2), TSU_HOLD * exp(-a3 * a3));
+	return TSU_HOLD * exp(-a3 * a3) * (1.0 - smoothstep(-1.3 * l, 0.0, x));
 }
 
 // tsunamis (the same as WaterSurface.tsunami_height): adds their slope to grad, foam on the
@@ -819,7 +989,8 @@ float tsunami(vec3 p, float depth, inout vec3 grad, inout float foam) {
 		vec3 radial = u - o * cs;
 		radial = length(radial) > 1e-5 ? normalize(radial) : vec3(0.0);
 		grad += radial * a * dprof;
-		foam += clamp(-a * dprof * 2.2 - 0.15, 0.0, 1.0) * smoothstep(0.3, 1.0, a) * (1.0 - smoothstep(0.2 * l, 0.8 * l, x));
+		// churned white water trails behind the wave
+		foam += (x < 0.0 ? exp(x / (2.6 * l)) : 1.0 - smoothstep(0.0, 1.2 * l, x)) * smoothstep(0.3, 1.0, a) * (0.55 + 0.6 * vnoise(vec2(dot(p, sim_t1), dot(p, sim_t2)) * 0.11));
 	}
 	return sum;
 }
@@ -833,6 +1004,7 @@ float tk_foam(float d) { return 1.0 - smoothstep(60.0, 220.0, d) * 0.6; }
 float blast_waves(vec3 p, inout vec3 grad, inout float foam) {
 	float sum = 0.0;
 	for (int i = 0; i < 4; i++) {
+		if (i >= blast_n) { break; }
 		float a = blast_p[i].x;
 		float age = now - blasts[i].w;
 		if (a <= 0.0 || age < 0.0 || age > 25.0) { continue; }
@@ -857,6 +1029,7 @@ float rings(vec3 p, inout vec3 grad, out float foam) {
 	float sum = 0.0;
 	foam = 0.0;
 	for (int i = 0; i < 24; i++) {
+		if (i >= ripple_n) { break; }
 		vec4 rp = ripple_p[i];
 		float age = now - ripples[i].w;
 		if (rp.x <= 0.0 || age < 0.0 || age > 7.0) { continue; }
@@ -876,37 +1049,17 @@ float rings(vec3 p, inout vec3 grad, out float foam) {
 	return sum;
 }
 
-// small value noise (for breaking the foam up into lacy patches and streaks)
-float hash2(vec2 p) { uvec2 q = uvec2(ivec2(round(p))); uint h = (q.x * 1597334677u) ^ (q.y * 3812015801u); h = (h ^ (h >> 16u)) * 2246822519u; h = h ^ (h >> 13u); return float(h & 16777215u) / 16777215.0; }
-float vnoise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
+// small wind wavelets of wavelength lam: many short wave trains round the wind that cross each other and draw
+// their crests together (a film of a real wave spectrum, rip: 16 waves wide, 4 swings long); an uneven warp
+// hides that it repeats. Returns a slope (for the normal), the same strength at every size.
+vec4 small_sea(vec2 wq, float lam, float slow) {
+	return texture(rip, vec3(wq * 0.0625, now * slow / (3.2 * sqrt(lam)))) * 2.0 - 1.0;
 }
-// small wind wavelets of wavelength lam: 7 short wave trains in widely spread directions
-// round the wind (crossing each other they make the choppy, broken pattern of a real sea, like a
-// normal map) plus a drifting noise, as a slope (for the normal); the same strength at every size
 vec3 wavelets(vec3 p, vec3 wdir, vec3 sdir, float lam) {
-	vec3 sl = vec3(0.0);
-	vec2 q = vec2(dot(p, wdir), dot(p, sdir));
-	for (int i = 0; i < 5; i++) {
-		float fi = float(i);
-		float ang = (fi - 2.0) * 0.55 + 0.35 * sin(fi * 7.13 + 1.7);
-		vec2 d2 = vec2(cos(ang), sin(ang));
-		float lm = lam * (0.62 + 0.13 * fi);
-		float k = 6.2831853 / lm;
-		float ph = dot(q, d2) * k - now * sqrt(9.8 * k) * 0.6 + fi * 2.37 + sin(fi * 3.1) * 4.0;
-		// steep, narrow crests ((0.5 + 0.5 sin)^2.4): the slope bunches up on the crest flanks
-		float bb = 0.5 + 0.5 * sin(ph);
-		float c = 1.2 * pow(bb, 1.4) * cos(ph);
-		sl += (wdir * d2.x + sdir * d2.y) * c * 0.26;
-	}
-	vec2 nq2 = q / lam;
-	float n1 = vnoise(nq2 * 1.3 + vec2(now * 0.45, now * 0.25));
-	float n2 = vnoise(nq2 * 1.3 + vec2(13.7 - now * 0.3, 4.1 + now * 0.4));
-	sl += (wdir * (n1 - 0.5) + sdir * (n2 - 0.5)) * 0.6;
-	return sl;
+	vec2 q = flat2(p) / lam;
+	q += (vec2(vnoise(q * 0.11 + vec2(now * 0.05, 3.7)), vnoise(q * 0.11 + vec2(23.0, -now * 0.04))) - 0.5) * 6.0;
+	vec2 s = small_sea(q * 1.13, lam, 0.62).xy;
+	return wdir * (s.x * 0.96) + sdir * (s.y * 0.66);
 }
 
 // The small CHOP that really lifts the surface (geometry close by, the same shape in the lighting
@@ -916,64 +1069,45 @@ vec3 wavelets(vec3 p, vec3 wdir, vec3 sdir, float lam) {
 // some patches. min_lam: wave trains shorter than this fade out (too fine for the triangles /
 // pixels there). Returns the height; grad = its slope (world, along the surface).
 float sharp_chop(vec3 p, vec3 up, float k_amp, float min_lam, out vec3 grad) {
-	vec3 wd = normalize(wind_dir - up * dot(wind_dir, up));
+	grad = vec3(0.0);
+	float wv = 1.0 - smoothstep(0.24, 0.72, min_lam);
+	if (wv <= 0.0) { return 0.0; }
+	vec3 wd = normalize(ax1 - up * dot(ax1, up));
 	vec3 sd = cross(up, wd);
-	vec2 q = vec2(dot(p, wd), dot(p, sd));
+	vec2 q = flat2(p);
 	vec2 warp = vec2(vnoise(q * 0.31 + vec2(now * 0.15, 1.3)), vnoise(q * 0.31 + vec2(7.7, -now * 0.12))) - 0.5;
 	float patch_k = 0.55 + 0.9 * vnoise(q * 0.06 + vec2(now * 0.04, 5.1));
-	float h = 0.0;
-	vec2 g = vec2(0.0);
-	for (int i = 0; i < 6; i++) {
-		float fi = float(i);
-		float lam = 0.22 * pow(1.32, fi) * (0.85 + 0.3 * fract(sin(fi * 17.3) * 9123.1));
-		float wv = smoothstep(min_lam, min_lam * 1.6, lam);
-		if (wv <= 0.0) { continue; }
-		float ang = (fract(sin(fi * 91.7 + 3.1) * 43758.5453) - 0.5) * 3.0;
-		vec2 d2 = vec2(cos(ang), sin(ang));
-		float k = 6.2831853 / lam;
-		float ph = dot(q, d2) * k - now * sqrt(9.8 * k) + fi * 1.71 + dot(warp, vec2(d2.y, -d2.x)) * 4.0;
-		float b = 0.5 + 0.5 * sin(ph);
-		float a = lam * 0.035 * (0.75 + 0.5 * sin(fi * 3.7 + 1.0)) * wv;
-		h += a * (b * b * b - 0.3125);
-		g += d2 * (a * 3.0 * b * b * 0.5 * cos(ph) * k);
+	vec3 s = textureLod(rip, vec3((q + warp * 0.6) * 0.1488, now * 0.482), 0.0).rgb * 2.0 - 1.0;
+	float k = patch_k * k_amp * wv;
+	vec2 g = s.xy * 0.60;
+	float h = s.z * 0.066;
+	// ... and shorter ones riding on them, a little across
+	float fk = 1.0 - smoothstep(0.10, 0.34, min_lam);
+	if (fk > 0.0) {
+		vec2 r2 = vec2(q.x * 0.8829 - q.y * 0.4695, q.y * 0.8829 + q.x * 0.4695);
+		vec3 s2 = textureLod(rip, vec3((r2 + warp * 0.3) * 0.3472, now * 0.736), 0.0).rgb * 2.0 - 1.0;
+		g += vec2(s2.x * 0.8829 + s2.y * 0.4695, s2.y * 0.8829 - s2.x * 0.4695) * (0.55 * fk);
+		h += s2.z * 0.026 * fk;
 	}
-	h *= patch_k * k_amp;
-	g *= patch_k * k_amp;
-	grad = wd * g.x + sd * g.y;
-	return h;
+	grad = (wd * g.x + sd * g.y) * k;
+	return h * k;
 }
 
 // Steep, irregular ripples of wavelength ~lam: n wave trains in many directions (also across the
 // wind), each with narrow, steep crests ((0.5 + 0.5 sin)^sharp), their fronts bent by a slow
 // warp (no straight, repeating lines) and stronger in some patches than in others.
 // Returns the slope (world, along the surface); energy: how rough the surface is here.
-vec3 steep_ripples(vec3 p, vec3 wdir, vec3 sdir, float lam, float sharp, int n, float seed, out float energy, out float crest) {
-	vec2 q = vec2(dot(p, wdir), dot(p, sdir));
-	vec2 wq = q / lam;
+vec3 steep_ripples(vec3 p, vec3 wdir, vec3 sdir, float lam, float seed, out float energy, out float crest) {
+	vec2 wq = flat2(p) / lam;
 	vec2 warp = vec2(vnoise(wq * 0.23 + vec2(now * 0.21, seed)), vnoise(wq * 0.23 + vec2(seed * 1.7 + 9.1, -now * 0.17))) - 0.5;
 	float patch_k = 0.45 + 1.1 * vnoise(wq * 0.045 + vec2(seed * 3.1 + now * 0.05, 2.3));
-	vec2 sl = vec2(0.0);
-	energy = 0.0;
-	crest = 0.0;
-	for (int i = 0; i < 6; i++) {
-		if (i >= n) { break; }
-		float fi = float(i) + seed;
-		float ang = (fract(sin(fi * 12.9898) * 43758.5453) - 0.5) * 3.4;
-		vec2 d2 = vec2(cos(ang), sin(ang));
-		float lm = lam * (0.7 + 0.6 * fract(sin(fi * 78.233) * 12543.1));
-		float k = 6.2831853 / lm;
-		float om = sqrt(9.8 * k + 0.000074 * k * k * k);     // capillary-gravity waves
-		float ph = dot(q, d2) * k - now * om + fi * 2.37 + dot(warp, vec2(d2.y, -d2.x)) * 6.0;
-		float b = 0.5 + 0.5 * sin(ph);
-		float dh = sharp * pow(b, sharp - 1.0) * 0.5 * cos(ph);
-		float a = (0.8 + 0.5 * sin(fi * 5.1)) / float(n) * 1.6;
-		sl += d2 * dh * a;
-		energy += abs(dh) * a;
-		crest += (pow(b, sharp) - 0.3) * a;
-	}
-	sl *= patch_k;
-	energy *= patch_k;
-	crest *= patch_k;
+	// (the smaller ones run a little across the bigger ones: the two never show the same pattern)
+	vec2 tc = seed > 1.0 ? vec2(0.9211, 0.3894) : vec2(0.8253, -0.5646);
+	vec2 rq = vec2(wq.x * tc.x + wq.y * tc.y, wq.y * tc.x - wq.x * tc.y);
+	vec3 s = small_sea(rq + warp * 1.1 + seed * vec2(5.3, 2.9), lam, 1.0).rgb;
+	vec2 sl = vec2(s.x * tc.x - s.y * tc.y, s.x * tc.y + s.y * tc.x) * (0.72 * patch_k);
+	energy = length(s.xy) * 1.28 * patch_k;
+	crest = (s.z * 0.95 + 0.035) * patch_k;
 	return wdir * sl.x + sdir * sl.y;
 }
 
@@ -1021,10 +1155,14 @@ void vertex() {
 	float amp = (0.06 + wave * 0.95) * mix(0.06, 1.0, shoal);
 	float open_sea = clamp(wdepth / 12.0, 0.0, 1.0);
 	float near_k = 1.0 - smoothstep(patch_r * 0.55, patch_r * 0.95, distance(w, patch_c));
-	vec3 disp;
-	vec3 sl;
-	float pinch;
-	float h = gerstner(w, up, amp, open_sea, steep_k() * shoal, disp, sl, pinch) * near_k;
+	vec3 disp = vec3(0.0);
+	v_g = vec3(0.0);
+	v_hp = vec2(0.0, 1.0);
+	gerstner(w, up, amp, open_sea, steep_k() * shoal, 0, 7, disp, v_g, v_hp);
+	vec3 sl = vec3(0.0);
+	vec2 hp = vec2(0.0);
+	gerstner(w, up, amp, open_sea, steep_k() * shoal, 7, 10, disp, sl, hp);
+	float h = (v_hp.x + hp.x) * near_k;
 	vec3 hd = (disp - up * dot(disp, up)) * near_k;
 	float rf;
 	vec3 g2 = vec3(0.0);
@@ -1054,18 +1192,35 @@ void vertex() {
 	float lvl0 = tsunami(w, wd0, tg0, tf0) * smoothstep(-0.4, 0.8, wd0);
 	VERTEX = w + up * mix(lvl0, max(lvl0, fw.x), fw.z);
 	wpd = w;
+	v_g = vec3(0.0);
+	v_hp = vec2(0.0, 1.0);
+	vec3 disp = vec3(0.0);
+	float dep0 = mix(wd0, max(wd0, fw.y), fw.z);
+	float shoal0 = clamp(dep0 / 3.0, 0.0, 1.0);
+	gerstner(w, up, (0.06 + wave * 0.95) * mix(0.06, 1.0, shoal0), clamp(dep0 / 12.0, 0.0, 1.0), steep_k() * shoal0, 0, 3, disp, v_g, v_hp);
 #endif
+	v_geo = VERTEX;
 	NORMAL = up;
 }
 
 void fragment() {
 	vec3 up = normalize(wp);
+	// (Dec 26) which side of the water you look at is decided first of all: near the sea the whole surface is
+	// drawn twice, once from above and once from below, and each of the two used to be worked out completely
+	// before it was thrown away. (The drawn surface decides, not the winding of its triangles.)
+#ifndef UNDER
+	if (dot(CAMERA_POSITION_WORLD - v_geo, up) <= 0.0) { discard; }
+#else
+	if (dot(CAMERA_POSITION_WORLD - v_geo, up) > 0.0) { discard; }
+#endif
 	float depth = depth_at(wp);
 #ifndef NEAR
 	// the fine patch covers the middle
 	if (distance(wp, patch_c) < patch_r - 0.4) { discard; }
 #endif
 	float cam_d = length(VERTEX);
+	// (Dec 27: only as far as the walls of the cabin reach - 2.9 m cut a dry hole into the flood right in front of the window)
+	if (cabin > 0.5 && cam_d < 1.35) { discard; }
 	// the sea ends at the real coast: where the ground is above the water (or a dry hollow that
 	// the sea can't reach), there is no sea - waves run up the beach only a little way
 	float swash = 0.18 + 0.12 * sin(now * 0.9 + dot(wp, vec3(0.13, 0.11, 0.07)));
@@ -1082,13 +1237,24 @@ void fragment() {
 	float shoal = clamp(depth / 3.0, 0.0, 1.0);
 	float amp = (0.06 + wave * 0.95) * mix(0.06, 1.0, shoal);
 	float open_sea = clamp(depth / 12.0, 0.0, 1.0);
-	vec3 disp_f;
-	vec3 g;
-	float pinch;
-	float h = gerstner(wp, up, amp, open_sea, steep_k() * shoal, disp_f, g, pinch);
-	pinch = max(pinch, 0.04);
+	vec3 disp_f = vec3(0.0);
+	vec3 g = v_g;
+	vec2 hp = v_hp;
+	// (Dec 18: the short waves only where you can see them - the graphics chip was the limit)
+#ifdef NEAR
+	gerstner(wp, up, amp, open_sea, steep_k() * shoal, 7, cam_d < 40.0 ? 10 : 8, disp_f, g, hp);
+#else
+	gerstner(wp, up, amp, open_sea, steep_k() * shoal, 3, cam_d < 120.0 ? 8 : 6, disp_f, g, hp);
+#endif
+	float h = hp.x;
+	float pinch = max(hp.y, 0.04);
 	float tsu_foam = 0.0;
-	h += tsunami(wp, sea_depth, g, tsu_foam) * smoothstep(-0.4, 0.8, sea_depth);
+	float th = tsunami(wp, sea_depth, g, tsu_foam) * smoothstep(-0.4, 0.8, sea_depth);
+	h += th;
+	// (Dec 27) water where there was land: churned up and full of earth. And neither that nor a wave as high as a house
+	// is a mirror: they took the colour of the sky and looked like mist
+	float land = fw.z * smoothstep(0.35, -0.25, sea_depth) * smoothstep(0.02, 0.30, depth);
+	float wall = max(land, smoothstep(0.4, 1.8, th));
 	// the small steep chop (the same as the geometry close by): its slope lights the facets,
 	// its height shades the troughs and lights the thin crests
 	float pixc = length(fwidth(wp)) * 0.4;
@@ -1099,7 +1265,8 @@ void fragment() {
 	h += chop_h;
 	float chop_c = clamp(chop_h / max(0.012 * chop_amp, 0.003), -1.0, 1.0);
 	// a fast flood current: white, churned water in streaks
-	tsu_foam += fw.z * smoothstep(1.2, 4.5, fw.w) * smoothstep(0.35, 0.75, vnoise(vec2(dot(wp, sim_t1), dot(wp, sim_t2)) * 0.9 + vec2(now * 0.6, 0.0)));
+	tsu_foam += fw.z * smoothstep(1.0, 5.0, fw.w) * (0.2 + 0.75 * vnoise(vec2(dot(wp, sim_t1), dot(wp, sim_t2)) * 0.13 + vec2(now * 0.12, 0.0)));
+	tsu_foam = lacy(vec2(dot(wp, sim_t1), dot(wp, sim_t2)) + vec2(now * 0.35, now * 0.12), clamp(tsu_foam, 0.0, 1.0));
 	float rf = 0.0;
 	float trail = 0.0;
 #ifdef NEAR
@@ -1112,7 +1279,9 @@ void fragment() {
 	g += gr * (1.0 - sim_on * 0.75);
 	rf *= 0.5 + 0.5 * vnoise(vec2(dot(wpd, sim_t1), dot(wpd, sim_t2)) * 3.0);
 	// the physical waves: their slope bends the light (the V of the wake shows), steep fronts foam
-	float s0 = sim_h(wpd);
+	float s0 = 0.0;
+	if (sim_on > 0.5 && cam_d < 34.0) {
+	s0 = sim_h(wpd);
 	// (central differences exactly one cell wide: the slope of the smoothly read heights is then
 	// continuous too - a narrower step shows the cells of the simulation as small squares)
 	float sh = sim_size / float(textureSize(sim_tex, 0).x);
@@ -1120,10 +1289,11 @@ void fragment() {
 	float sz = (sim_h(wpd + sim_t2 * sh) - sim_h(wpd - sim_t2 * sh)) * 0.2 / sh;
 	g += (sim_t1 * sx + sim_t2 * sz) / 0.4;
 	rf = rf * (1.0 - sim_on * 0.6) + clamp(length(vec2(sx, sz)) * 5.0 - 0.3, 0.0, 0.7);
-	rf += clamp(bfoam, 0.0, 1.0);
 	h += s0;
 	// foam trails: wakes, landings and splashes leave white foam that drifts apart and fades
 	trail = sim_foam(wpd);
+	}
+	rf += clamp(bfoam, 0.0, 1.0);
 #endif
 	// ---- the small surface: steep, irregular ripples on top of the swell, in three sizes
 	// (fine capillary ripples ~13 cm, sharper wavelets ~40 cm, and the distance wavelets below),
@@ -1132,10 +1302,10 @@ void fragment() {
 	// than a few pixels on the screen (measured here, per pixel): close by every layer shows,
 	// far away nothing shimmers.
 	float tk = 1.0 - smoothstep(18.0, 90.0, cam_d);
-	vec3 wdir = normalize(wind_dir - up * dot(wind_dir, up));
+	vec3 wdir = normalize(ax1 - up * dot(ax1, up));
 	vec3 sdir = cross(up, wdir);
 	float wind_k = 0.8 + wave * 0.8 + chop * 0.8;
-	vec2 nq = vec2(dot(wp, wdir), dot(wp, sdir));
+	vec2 nq = flat2(wp);
 	// the surface is smoother in some patches, rougher in others (wind gusts)
 	float gust = 0.5 + 0.5 * sin(nq.x * 0.21 + now * 0.4 + sin(nq.y * 0.17 - now * 0.3) * 2.0);
 	// (one pixel's size on the water: fwidth adds the x and y changes of all three axes, about
@@ -1153,7 +1323,7 @@ void fragment() {
 	if (f_fine > 0.01) {
 		float e1;
 		float c1;
-		vec3 fine = steep_ripples(wp, wdir, sdir, 0.06, 2.6, 5, 0.0, e1, c1);
+		vec3 fine = steep_ripples(wp, wdir, sdir, 0.06, 0.0, e1, c1);
 		float kf = f_fine * (0.42 + 0.12 * wind_k + rain * 0.5);
 		tiny += fine * kf;
 		glit += fine * f_fine * (0.45 + rain * 0.2);
@@ -1163,7 +1333,7 @@ void fragment() {
 	if (f_small > 0.01) {
 		float e2;
 		float c2;
-		vec3 small = steep_ripples(wp, wdir, sdir, 0.16, 2.8, 6, 3.7, e2, c2);
+		vec3 small = steep_ripples(wp, wdir, sdir, 0.16, 3.7, e2, c2);
 		float ks = f_small * (0.48 + 0.16 * wind_k + chop * 0.3);
 		tiny += small * ks;
 		glit += small * f_small * (0.4 + chop * 0.2);
@@ -1241,21 +1411,36 @@ void fragment() {
 	float shore_lace = vnoise(wp.xz * 3.1 + now * 0.25) * 0.6 + vnoise(wp.xz * 9.0 - now * 0.4) * 0.4;
 	float shore = (1.0 - smoothstep(0.01, 0.07, depth)) * near_depth_k * smoothstep(0.42, 0.62, shore_lace) * 0.8;
 	float breaker = smoothstep(0.75, 1.0, sin(depth * 3.2 + now * 1.7 + sin(wp.x * 0.3 + wp.z * 0.2) * 1.5)) * (1.0 - smoothstep(0.3, 2.2, depth)) * step(0.0, depth) * near_depth_k;
+	// (Dec 25) waves only break where the ground rises: over a level bottom the whole shallows used
+	// to turn white at once, with stairs at the edge. And broken water is torn foam, not a veil.
+	if (breaker > 0.02) {
+		float bslope = length(vec2(depth_at(wp + wdir * 0.6) - sea_depth, depth_at(wp + sdir * 0.6) - sea_depth)) / 0.6;
+		breaker = lacy(flat2(wp) * 1.5 + vec2(now * 0.2, 0.0), breaker * 0.8 * smoothstep(0.02, 0.11, bslope));
+	}
 	// (soft grain: a hash of 11 cm cells drew the whitecaps as a pattern of little squares)
-	float grain = vnoise(vec2(dot(wp, wdir), dot(wp, sdir)) * 6.0 + vec2(now * 0.3, 0.0));
+	float grain = vnoise(flat2(wp) * 6.0 + vec2(now * 0.3, 0.0));
 	// whitecaps: where the Gerstner crests are pinched the water breaks; the wind tears the foam
 	// into streaks (more in a storm)
-	vec2 sq = vec2(dot(wp, wdir) * 0.6, dot(wp, sdir) * 2.2);
+	vec2 sq = flat2(wp) * vec2(0.6, 2.2);
 	float streak = 0.5 + 0.5 * sin(sq.x * 1.7 + sin(sq.y * 0.9) * 2.0 + now * 0.5) * sin(sq.y * 1.3 + now * 0.3);
 	float crest = smoothstep(0.42, 0.08, pinch) * clamp(wave * 1.6 + chop * 1.2 - 0.05, 0.0, 1.0);
 	float caps = crest * (0.35 + 0.65 * streak) * (0.55 + 0.45 * grain) * tk_foam(cam_d);
 	// the foam trails are lacy at their thin edges and solid white where they are thick
-	vec2 fq = vec2(dot(wpd, wdir), dot(wpd, sdir));
+	vec2 fq = flat2(wpd);
 	float lace = vnoise(fq * 2.6 + vec2(now * 0.05, 0.0)) * 0.6 + vnoise(fq * 7.5 - vec2(0.0, now * 0.08)) * 0.4;
 	// solid white foam with a crisp ragged edge (like the white wake behind a jet ski)
 	float trail_w = smoothstep(0.26, 0.31, trail * (0.7 + 0.6 * lace));
 	float foam = shore * (0.55 + 0.45 * grain) + breaker * (0.4 + 0.5 * grain) + rf * 0.8 + tsu_foam * (0.6 + 0.4 * grain)
 		+ drop * 0.5 + caps + trail_w * 0.7;
+	float mud = max(silt, land * 0.85);
+	water = mix(water, vec3(0.245, 0.215, 0.130), land * 0.58);
+	if (mud > 0.0) {
+		vec2 cur = flat2(wp);
+		cur += vec2(vnoise(cur * 0.035 + 7.0), vnoise(cur * 0.035 + 31.0)) * 14.0;
+		float band = vnoise(cur * vec2(0.055, 0.14) + vec2(-now * 0.09, 0.0)) * 0.6 + vnoise(cur * vec2(0.17, 0.48) + vec2(-now * 0.20, 3.0)) * 0.4;
+		water *= mix(1.0, 0.62 + 0.80 * band, mud);
+		foam += mud * lacy(cur * vec2(0.55, 1.25) + vec2(-now * 0.45, 0.0), smoothstep(0.50, 0.78, band) * (silt > 0.0 ? 0.80 : 0.40)) * 0.75;
+	}
 	foam = clamp(foam, 0.0, 1.0);
 	// light under the foam: bubbly turquoise water just around it
 	water = mix(water, shallow.rgb, clamp(trail * 1.2, 0.0, 0.2) * (1.0 - foam));
@@ -1317,7 +1502,7 @@ void fragment() {
 	// the sky is mirrored by the crests and the faces turned up towards it; the troughs between
 	// them see the next ripple (water), not the sky - so the reflection breaks into countless
 	// small, moving pieces instead of a smooth band
-	col = mix(col, mix(refl, water, 0.12) * mix(0.15, 1.0, day), min(fr, 0.8) * (1.0 - foam));
+	col = mix(col, mix(refl, water, 0.12) * mix(0.15, 1.0, day), min(fr, mix(0.8, 0.34 - 0.14 * land, wall)) * (1.0 - foam));
 	// (the scene's haze washed the sea out to a pale grey-blue a short way off: the water has its
 	// own, much lighter haze, only towards the horizon)
 	// (no haze: the water keeps its colour all the way to the horizon)
@@ -1328,27 +1513,29 @@ void fragment() {
 	// view angle (the sky's reflection) and foam are less see-through
 	// (above or below is decided by where the camera is, not by which side of the triangles
 	// faces it - the triangles' winding must not decide what you see)
-	bool above = dot(CAMERA_POSITION_WORLD - (wpd + up * h), up) > 0.0;
 	// (no cut-off by the depth map: land above the water simply covers it)
-	if (!above) { discard; }
 	ALBEDO = col;
 	float graze = 1.0 - clamp(dot(nv, VIEW), 0.0, 1.0);
-	ALPHA = clamp(mix(0.25, 0.95, smoothstep(0.1, 4.0, depth)) + graze * graze * 0.45 + foam * 0.7, 0.0, 1.0);
+	ALPHA = clamp(mix(0.25, 0.95, smoothstep(0.1, mix(4.0, 0.95, land), depth)) + graze * graze * 0.45 + foam * 0.7, 0.0, 1.0);
+	// (Dec 26: looked at flatly, water is a mirror - the weed on the sea floor far out stood on the horizon)
+	ALPHA = max(ALPHA, smoothstep(0.82, 0.965, 1.0 - max(dot(up, normalize(CAMERA_POSITION_WORLD - wpd)), 0.0)));
 #else
 	// second pass: only the surface seen from below
-	bool above_u = dot(CAMERA_POSITION_WORLD - (wpd + up * h), up) > 0.0;
-	if (above_u) { discard; }
 	{
 		// seen from under the water: a bright rippling window straight up, darker at an angle
 		vec3 nb = -nv;
 		float straight = clamp(dot(nb, VIEW), 0.0, 1.0);
 		float window = smoothstep(0.55, 0.85, straight);
 		float caust = 0.5 + 0.5 * sin(wp.x * 2.3 + now * 1.6 + sin(wp.z * 1.7 + now)) * sin(wp.z * 2.1 - now * 1.3);
-		vec3 under = mix(deep.rgb * 0.35, mix(shallow.rgb, sky_col.rgb, 0.5) * (0.6 + 0.4 * caust), window);
+		vec3 under = mix(mix(deep.rgb, shallow.rgb * vec3(0.45, 0.95, 1.0), 0.55) * 0.8, mix(shallow.rgb, sky_col.rgb, 0.5) * (0.6 + 0.4 * caust), window);
 		NORMAL = nb;
-		ALBEDO = under * (0.15 + 0.85 * day) * (0.5 + window) + vec3(1.0) * (rf + trail_w) * 0.3;
-		// seen from below: partly see-through (you can make out the sky and the capsule above)
-		ALPHA = 0.6;
+		// (Dec 26) the sun through the moving water: a dazzling patch that dances with the waves, light around it
+		vec3 look = normalize(wpd - CAMERA_POSITION_WORLD);
+		float sd = max(dot(normalize(look + up * 0.30 - g * 0.55), normalize(sun_dir)), 0.0);
+		float sp = pow(sd, 6.0) * 0.30 + pow(sd, 42.0) * 0.9;
+		ALBEDO = under * (0.15 + 0.85 * day) * (0.75 + 1.6 * window) + vec3(1.0) * (rf + trail_w) * 0.3 + vec3(0.80, 1.0, 0.92) * sp * day * (0.25 + 0.75 * window);
+		// seen from below: a little see-through (you can make out the capsule and the rocks above)
+		ALPHA = 0.82;
 	}
 #endif
 }

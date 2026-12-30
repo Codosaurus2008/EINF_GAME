@@ -150,15 +150,16 @@ static func rock_mat(col: Color, rough := 0.95, metal := 0.0) -> StandardMateria
 		return _rock_mats[key]
 	_ensure_detail()
 	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.albedo_texture = _rock_tex
+	# (Dec 23) scanned rock (ambientCG, CC0), tinted
+	m.albedo_color = Color(col.r * 0.98, col.g * 0.98, col.b * 0.98)
+	m.albedo_texture = Looks.tex("cliff_c") if Looks.tex("cliff_c") != null else _rock_tex
 	m.normal_enabled = true
-	m.normal_texture = _rock_nrm
-	m.normal_scale = 1.0
+	m.normal_texture = Looks.tex("cliff_b") if Looks.tex("cliff_b") != null else _rock_nrm
+	m.normal_scale = 1.4
 	m.roughness = rough
 	m.metallic = metal
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3(0.9, 0.9, 0.9)
+	m.uv1_scale = Vector3(0.6, 0.6, 0.6)
 	_rock_mats[key] = m
 	return m
 
@@ -193,12 +194,10 @@ static func pebble_mesh(i: int) -> Mesh:
 			arr[Mesh.ARRAY_VERTEX] = verts
 			arr[Mesh.ARRAY_NORMAL] = null
 			arr[Mesh.ARRAY_TANGENT] = null
-			var tmp := ArrayMesh.new()
-			tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 			var st := SurfaceTool.new()
-			st.create_from(tmp, 0)
+			st.create_from_arrays(arr)
 			st.generate_normals()
-			_pebble_meshes.append(st.commit())
+			_pebble_meshes.append(Geo.keep(st.commit(), st.commit_to_arrays()))
 	return _pebble_meshes[i % _pebble_meshes.size()]
 
 
@@ -230,13 +229,11 @@ static func rock_mesh(i: int) -> Mesh:
 			arr[Mesh.ARRAY_VERTEX] = verts
 			arr[Mesh.ARRAY_NORMAL] = null
 			arr[Mesh.ARRAY_TANGENT] = null
-			var tmp := ArrayMesh.new()
-			tmp.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 			var st := SurfaceTool.new()
-			st.create_from(tmp, 0)
+			st.create_from_arrays(arr)
 			st.generate_normals()
 			st.generate_tangents()
-			_rock_meshes.append(st.commit())
+			_rock_meshes.append(Geo.keep(st.commit(), st.commit_to_arrays()))
 	return _rock_meshes[i % _rock_meshes.size()]
 
 
@@ -342,15 +339,18 @@ static func tilt(rng: RandomNumberGenerator, amount: float) -> Vector3:
 ## Natural rock: one to three irregular stones with layers, cracks and bumps
 static func rock(rng: RandomNumberGenerator, col: Color, size: float, rough := 0.95, metal := 0.0) -> Node3D:
 	var n := Node3D.new()
-	var mat := rock_mat(vary(col, rng, 0.08), rough, metal)
+	# (Dec 23) broken, flat-faced stones with scanned rock, moss on top where things grow
+	var mat: Material = rock_mat(vary(col, rng, 0.08), rough, metal)
+	if metal < 0.1 and moss_col.a > 0.0:
+		mat = RockKit.material(_quant(vary(col, rng, 0.06)), Color(moss_col, 1.0), moss_col.a)
 	for i in rng.randi_range(1, 3):
 		var s := size * rng.randf_range(0.5, 1.0)
-		var off := Vector3(rng.randf_range(-0.6, 0.6), 0.0, rng.randf_range(-0.6, 0.6)) * size if i > 0 else Vector3.ZERO
+		var off := Vector3(rng.randf_range(-0.8, 0.8), 0.0, rng.randf_range(-0.8, 0.8)) * size if i > 0 else Vector3.ZERO
 		var mi := MeshInstance3D.new()
-		mi.mesh = rock_mesh(rng.randi())
+		mi.mesh = boulder_mesh(rng.randi())
 		mi.material_override = mat
-		mi.position = off + Vector3(0, s * 0.12, 0)
-		mi.rotation = Vector3(rng.randf_range(-0.15, 0.15), rng.randf() * TAU, rng.randf_range(-0.15, 0.15))
+		mi.position = off - Vector3(0, s * 0.10, 0)
+		mi.rotation = Vector3(rng.randf_range(-0.2, 0.2), rng.randf() * TAU, rng.randf_range(-0.2, 0.2))
 		mi.scale = Vector3(s * rng.randf_range(0.8, 1.3), s * rng.randf_range(0.7, 1.1), s * rng.randf_range(0.8, 1.3))
 		n.add_child(mi)
 	if size > 1.1:
@@ -358,27 +358,37 @@ static func rock(rng: RandomNumberGenerator, col: Color, size: float, rough := 0
 	return n
 
 
+## What grows on stones here (set by SphereWorld): colour, alpha = how much
+static var moss_col := Color(0, 0, 0, 0)
+static var _boulders: Array = []
+
+
+static func boulder_mesh(i: int) -> Mesh:
+	if _boulders.is_empty():
+		var r := RandomNumberGenerator.new()
+		r.seed = 77
+		for k in 12:
+			_boulders.append(RockKit.boulder(r))
+	return _boulders[absi(i) % _boulders.size()]
+
+
+## (few different colours, so the stones share their materials)
+static func _quant(c: Color) -> Color:
+	return Color(snappedf(c.r, 0.05), snappedf(c.g, 0.05), snappedf(c.b, 0.05))
+
+
 ## Cluster of pointed crystals
-static func crystals(rng: RandomNumberGenerator, col: Color, glow: Color, energy: float, size: float, count: int, pulse := 0.0, alpha := 1.0) -> Node3D:
+static func crystals(rng: RandomNumberGenerator, col: Color, glow: Color, energy: float, size: float, count: int, pulse := 0.0, _alpha := 1.0) -> Node3D:
+	# (Dec 24: real facets with pointed ends, light shines through - see Minerals)
 	var n := Node3D.new()
-	var mat: Material
-	if pulse > 0.0:
-		mat = ExploreShaders.nature(col, glow, energy, 0.0, pulse, 0.15, 0.3)
-	else:
-		mat = std(col, 0.1, 0.3, glow, energy, alpha)
-	for i in count:
-		var h := size * rng.randf_range(0.5, 1.4)
-		var r := h * rng.randf_range(0.12, 0.2)
-		var off := Vector3(rng.randf_range(-0.6, 0.6), 0, rng.randf_range(-0.6, 0.6)) * size * 0.6 if i > 0 else Vector3.ZERO
-		var rot := Vector3(rng.randf_range(-0.45, 0.45), rng.randf() * TAU, rng.randf_range(-0.45, 0.45)) if i > 0 else Vector3(0, rng.randf() * TAU, 0)
-		var holder := Node3D.new()
-		holder.position = off
-		holder.rotation = rot
-		n.add_child(holder)
-		part(holder, cyl(r * 0.6, r, h * 0.75, 6), mat, Vector3(0, h * 0.375 - 0.1, 0))
-		part(holder, cyl(0.0, r * 0.6, h * 0.25, 6), mat, Vector3(0, h * 0.875 - 0.1, 0))
-	if size > 1.2:
-		solid_cyl(n, size * 0.35, size, Vector3(0, size * 0.5, 0))
+	var tint := col.lerp(glow, clampf(energy * 0.22, 0.0, 0.5)) if glow != Color.BLACK else col
+	for i in maxi(1, int(ceil(count * 0.5))):
+		var c := Minerals.prop(rng, "quartz", tint, size * (rng.randf_range(1.15, 1.4) if i == 0 else rng.randf_range(0.5, 0.9)), 1.0 + energy * 2.2, pulse)
+		if i > 0:
+			var a := rng.randf() * TAU
+			c.position = Vector3(cos(a), 0, sin(a)) * size * rng.randf_range(0.3, 0.6)
+			c.rotation = Vector3(sin(a) * 0.3, 0, -cos(a) * 0.3)
+		n.add_child(c)
 	return n
 
 
@@ -398,7 +408,11 @@ static func make(kind: String, rng: RandomNumberGenerator, accent: Color) -> Nod
 		"debris":
 			return _debris(rng)
 		"mineral":
-			return _columns(rng, Color("#3f7f86"), Color("#3fd6e0"), 0.6, rng.randf_range(1.2, 3.2), true)
+			return crystals(rng, [Color("#3f9f9a"), Color("#4f7fc0"), Color("#8f6fc0")][rng.randi() % 3], Color("#3fd6e0"), 0.5, rng.randf_range(1.6, 4.0), rng.randi_range(3, 6))
+		"beads", "geode", "obsidian", "rimefan", "penitente", "frostflower", "sulfur", "ironbloom", "fulgurite", "bismuth", "sandrose", "halite", "selenite":
+			return _mineral(kind, rng)
+		"fumarole":
+			return _fumarole(rng)
 		"floater_rock":
 			var fr := rock(rng, Color("#857a70"), rng.randf_range(0.5, 1.4))
 			var holder := Node3D.new()
@@ -440,37 +454,35 @@ static func make(kind: String, rng: RandomNumberGenerator, accent: Color) -> Nod
 			return sr
 		# ---------------- Mycelia
 		"giant_mushroom":
-			return _mushroom(rng, rng.randf_range(4.0, 13.0))
+			return _fungus(_species("big", rng), rng, rng.randf_range(4.0, 13.0), 0, 0.10)
 		"tiered_cap":
-			return _tiered(rng)
+			return _fungus("tower", rng, rng.randf_range(5.0, 11.0), 0, 0.075)
 		"trumpet_fungus":
-			return _trumpets(rng)
+			return _fungus(_species("horn", rng), rng, rng.randf_range(2.0, 4.6), 0, 0.12)
 		"veil_fungus":
-			var vf := _mushroom(rng, rng.randf_range(4.0, 8.0))
-			_add_veil(vf, rng)
-			return vf
+			return _fungus("veil", rng, rng.randf_range(4.0, 8.0), 0, 0.09)
 		"puffball":
-			return _puffballs(rng)
+			return _fungus("puff" if rng.randf() < 0.6 else "star", rng, rng.randf_range(0.7, 1.9), 1)
 		"coral_fungus":
-			return _coral_fungus(rng)
+			return _fungus("coral", rng, rng.randf_range(1.4, 2.6), 1)
 		"shelf_fungus":
 			return _shelf(rng)
 		"moss_mound":
 			return _moss(rng)
 		"small_mushrooms":
-			var sm := Node3D.new()
-			for i in rng.randi_range(3, 7):
-				var m := _mushroom(rng, rng.randf_range(0.25, 0.8))
-				m.position = Vector3(rng.randf_range(-0.8, 0.8), 0, rng.randf_range(-0.8, 0.8))
-				sm.add_child(m)
-			return sm
+			return _fungus(_species("small", rng), rng, rng.randf_range(0.45, 1.1), 1)
 		"tube_coral":
+			if rng.randf() < 0.6:
+				return _fungus("horn", rng, rng.randf_range(0.8, 1.8), 1)
 			return _tubes(rng, [Color("#6a3f8a"), Color("#3a7f7a"), Color("#8a3f6a")][rng.randi() % 3], Color("#7dffcf"))
 		"glow_bulb":
 			return _bulb(rng, Color("#4a3a5a"), [Color("#7dffcf"), Color("#ff7de0"), Color("#9f8bff")][rng.randi() % 3], rng.randf_range(0.8, 2.4))
 		# ---------------- Aquora
-		"palm":
-			return _palm(rng)
+		"palm", "palm_hd":
+			# (Dec 23) real palms at the shore too: slender, leaning over the beach
+			var pr := Flora.palm_tree(rng, Color(1.0, 1.0, 0.92))
+			(pr[0] as Node3D).set_meta("trunk_r", float(pr[1]))
+			return pr[0]
 		"beach_rock":
 			return rock(rng, Color("#6f6a62"), rng.randf_range(0.4, 2.0))
 		"kelp":
@@ -547,6 +559,7 @@ static func make(kind: String, rng: RandomNumberGenerator, accent: Color) -> Nod
 						var gm := g as MeshInstance3D
 						if gm:
 							gm.material_override = std(oc, 0.25, 0.9)
+							gm.mesh = Geo.turned(gm.mesh)
 			od.add_child(cr)
 			return od
 		"geyser":
@@ -640,47 +653,52 @@ static func _termite_mound(rng: RandomNumberGenerator) -> Node3D:
 ## A cliff wall: big leaning slabs of layered rock in a curved row
 static func _cliff(rng: RandomNumberGenerator) -> Node3D:
 	var n := Node3D.new()
-	var col := pick("rock", [Color("#6b625a")], rng)
-	var count := rng.randi_range(4, 7)
-	var bend := rng.randf_range(-0.25, 0.25)
+	var col := _quant(pick("rock", [Color("#7a7066")], rng))
+	var mat := RockKit.material(col, Color(moss_col, 1.0), moss_col.a)
+	var count := rng.randi_range(3, 5)
+	var bend := rng.randf_range(-0.22, 0.22)
 	for i in count:
-		var k := float(i) - count * 0.5
-		var h := rng.randf_range(5.0, 11.0) * (1.0 - absf(k) / count * 0.6)
-		var r := rock(rng, col, 1.0, 0.95)
-		r.position = Vector3(k * 2.6, h * 0.35, k * k * bend)
-		r.scale = Vector3(rng.randf_range(2.2, 3.2), h, rng.randf_range(2.0, 3.2))
-		r.rotation = Vector3(rng.randf_range(-0.15, 0.15), rng.randf() * TAU, rng.randf_range(-0.12, 0.12))
-		n.add_child(r)
+		var k := float(i) - (count - 1) * 0.5
+		var h := rng.randf_range(6.0, 12.0) * (1.0 - absf(k) / count * 0.7)
+		var mi := MeshInstance3D.new()
+		mi.mesh = RockKit.tower(rng, rng.randf_range(2.0, 2.9), rng.randf_range(1.7, 2.6), h, 3.4)
+		mi.material_override = mat
+		mi.position = Vector3(k * 2.9, 0, k * k * bend + rng.randf_range(-0.6, 0.6))
+		mi.rotation.y = rng.randf() * TAU
+		n.add_child(mi)
 	# fallen blocks at the foot of the cliff
-	for i in rng.randi_range(3, 6):
-		var b := rock(rng, col.darkened(0.1), rng.randf_range(0.4, 1.3))
-		b.position = Vector3(rng.randf_range(-count * 1.4, count * 1.4), 0, rng.randf_range(2.5, 5.0))
+	for i in rng.randi_range(4, 7):
+		var b := rock(rng, col.darkened(0.08), rng.randf_range(0.5, 1.2))
+		b.position = Vector3(rng.randf_range(-count * 1.6, count * 1.6), -0.2, rng.randf_range(2.6, 5.0) * (1.0 if rng.randf() < 0.7 else -1.0))
 		n.add_child(b)
-	n.set_meta("trunk_r", count * 1.2)
-	return n
+	return n                                    # (Dec 26: solid where its rock is, not one round wall about it)
 
 
-## A cave mouth: a hollow rock dome with a dark opening you can look into
+## A cave: a hollow hill of rock you can walk into, a few blocks that fell from its roof, something glowing
+## deep inside (its shape: RockKit.cave)
 static func _cave(rng: RandomNumberGenerator) -> Node3D:
 	var n := Node3D.new()
 	var col := pick("rock", [Color("#5a524a")], rng)
-	var w := rng.randf_range(3.5, 5.5)
-	# arch of rocks around the opening, and a big mound behind it
-	for i in 9:
-		var a := PI * i / 8.0
-		var r := rock(rng, col, rng.randf_range(1.2, 2.0))
-		r.position = Vector3(cos(a) * w, sin(a) * w * 0.8, 0)
-		n.add_child(r)
-	var mound := rock(rng, col.darkened(0.08), 1.0)
-	mound.position = Vector3(0, w * 0.3, -w * 1.2)
-	mound.scale = Vector3(w * 1.6, w * 1.1, w * 1.6)
-	n.add_child(mound)
-	# the darkness inside (and something glowing deep in it)
-	part(n, sphere(1.0, 14, 8, true), std(Color(0.02, 0.02, 0.025), 1.0), Vector3(0, 0.0, -w * 0.4), Vector3(PI / 2, 0, 0), Vector3(w * 0.85, w * 1.0, w * 0.7))
-	var gl := pick("glow", [Color("#7dffcf"), Color("#ffb347")], rng)
-	for i in rng.randi_range(2, 5):
-		part(n, sphere(0.12, 8, 4), std(gl, 0.4, 0.0, gl, 2.5), Vector3(rng.randf_range(-w * 0.4, w * 0.4), rng.randf_range(0.2, w * 0.5), -w * rng.randf_range(0.5, 0.9)))
-	n.set_meta("trunk_r", w * 1.1)
+	var w := rng.randf_range(5.0, 7.4)
+	var h := w * rng.randf_range(0.95, 1.2)
+	var l := w * rng.randf_range(1.9, 2.5)
+	var gl := _quant(pick("glow", [Color("#7dffcf"), Color("#ffb347")], rng))
+	var mat := RockKit.material(_quant(col), Color(moss_col, 1.0), moss_col.a, -999.0, Color.WHITE, Color.BLACK, gl)
+	var hill := MeshInstance3D.new()
+	hill.mesh = RockKit.cave(rng, w, h, l)
+	hill.material_override = mat
+	n.add_child(hill)
+	n.set_meta("room", Vector2(w * 0.72, l * 0.55))          # (half its width and length: no grass inside)
+	for i in rng.randi_range(4, 7):
+		var b := rock(rng, col.darkened(0.08), rng.randf_range(0.4, 1.1))
+		var side := 1.0 if rng.randf() < 0.5 else -1.0
+		b.position = Vector3(side * rng.randf_range(w * 0.5, w * 1.25), -0.2, l * 0.5 + rng.randf_range(0.2, 3.0))
+		n.add_child(b)
+	for i in rng.randi_range(5, 9):
+		# (lumps of it on the floor along the walls)
+		var side2 := 1.0 if rng.randf() < 0.5 else -1.0
+		var s2 := rng.randf_range(0.10, 0.30)
+		part(n, sphere(1.0, 9, 6), std(gl, 0.5, 0.0, gl, 1.1), Vector3(side2 * w * rng.randf_range(0.30, 0.46), s2 * 0.3, l * rng.randf_range(-0.22, 0.2)), Vector3(0, rng.randf() * TAU, 0), Vector3(s2 * rng.randf_range(0.8, 1.4), s2 * rng.randf_range(0.6, 1.5), s2))
 	return n
 
 
@@ -716,58 +734,70 @@ static func _debris(rng: RandomNumberGenerator) -> Node3D:
 
 static func _columns(rng: RandomNumberGenerator, col: Color, glow: Color, energy: float, h: float, shiny: bool) -> Node3D:
 	var n := Node3D.new()
-	var mat := std(vary(col, rng, 0.08), 0.3 if shiny else 0.9, 0.5 if shiny else 0.0, glow, energy)
-	var count := rng.randi_range(4, 9)
+	var mat: Material = std(vary(col, rng, 0.08), 0.3, 0.5, glow, energy) if shiny else RockKit.material(_quant(vary(col.lightened(0.16), rng, 0.05)), Color(moss_col, 1.0), 0.15)
+	var count := rng.randi_range(9, 17)
 	for i in count:
 		var a := TAU * i / count + rng.randf() * 0.4
-		var d := 0.0 if i == 0 else rng.randf_range(0.4, 1.1)
-		var hh := h * (1.0 if i == 0 else rng.randf_range(0.35, 0.85))
+		var d := 0.0 if i == 0 else rng.randf_range(0.45, 1.9)
+		var hh := h * (1.0 if i == 0 else rng.randf_range(0.3, 0.95) * (1.0 - d * 0.22))
 		var r := rng.randf_range(0.28, 0.45)
 		part(n, cyl(r, r, hh, 6), mat, Vector3(cos(a) * d, hh * 0.5 - 0.2, sin(a) * d), Vector3(rng.randf_range(-0.08, 0.08), rng.randf(), 0))
 	solid_cyl(n, 1.1, h, Vector3(0, h * 0.5, 0))
 	return n
 
 
+static func _ice_mat(tone := Color("#7fb2d2")) -> ShaderMaterial:
+	return RockKit.material(tone, Color("#dfeaf2"), 1.0, -999.0, Color.WHITE, Color("#1c5a86") * 0.35)
+
+
+## (Dec 23) A real tongue of ice: broken towers of blue ice side by side with snow on their tops
+## and fallen blocks in front (it was a box)
 static func _glacier(rng: RandomNumberGenerator) -> Node3D:
 	var n := Node3D.new()
-	var ice := std(Color("#9fd2f5"), 0.08, 0.15, Color("#3f8fd0"), 0.15, 0.9)
-	var snow := std(Color("#f8fbff"), 0.7)
-	var s := Vector3(rng.randf_range(10, 22), rng.randf_range(5, 11), rng.randf_range(6, 11))
-	var rot := Vector3(rng.randf_range(-0.1, 0.1), rng.randf() * TAU, rng.randf_range(-0.12, 0.12))
-	part(n, box(s), ice, Vector3(0, s.y * 0.4, 0), rot)
-	part(n, box(Vector3(s.x * 1.02, 0.6, s.z * 1.02)), snow, Vector3(0, s.y * 0.9, 0), rot)
-	# broken pieces at the foot
-	for i in 4:
-		var p := Vector3(rng.randf_range(-0.6, 0.6) * s.x, 0.3, rng.randf_range(0.55, 0.8) * s.z * (1 if rng.randf() < 0.5 else -1)).rotated(Vector3.UP, rot.y)
-		part(n, box(Vector3.ONE * rng.randf_range(0.8, 2.0)), ice, p, tilt(rng, 0.6))
-	solid_box(n, s, Vector3(0, s.y * 0.4, 0), rot)
+	var ice := _ice_mat()
+	var count := rng.randi_range(4, 6)
+	var yaw := rng.randf() * TAU
+	var b := Basis(Vector3.UP, yaw)
+	for i in count:
+		var k := i - (count - 1) * 0.5
+		var h := rng.randf_range(4.5, 9.5) * (1.0 - absf(k) / count * 0.8)
+		var mi := MeshInstance3D.new()
+		mi.mesh = RockKit.tower(rng, rng.randf_range(2.2, 3.4), rng.randf_range(2.0, 3.2), h)
+		mi.material_override = ice
+		mi.position = b * Vector3(k * 3.3, 0, rng.randf_range(-0.9, 0.9) + k * k * 0.25)
+		mi.rotation = Vector3(0, rng.randf() * TAU, 0)
+		n.add_child(mi)
+	for i in rng.randi_range(5, 8):
+		var bl := MeshInstance3D.new()
+		bl.mesh = boulder_mesh(rng.randi())
+		bl.material_override = ice
+		var sz := rng.randf_range(0.5, 1.5)
+		bl.position = b * Vector3(rng.randf_range(-count * 1.7, count * 1.7), -0.1 * sz, rng.randf_range(3.2, 6.0))
+		bl.rotation = Vector3(rng.randf_range(-0.4, 0.4), rng.randf() * TAU, rng.randf_range(-0.4, 0.4))
+		bl.scale = Vector3(sz, sz * rng.randf_range(0.7, 1.2), sz)
+		n.add_child(bl)
 	return n
 
 
-static func _mushroom(rng: RandomNumberGenerator, h: float) -> Node3D:
+## (Dec 25) A grown mushroom group (art/fungi): real species, several out of one root, h high
+static func _fungus(kind: String, rng: RandomNumberGenerator, h: float, small := 0, trunk := 0.0) -> Node3D:
 	var n := Node3D.new()
-	var cap_col: Color = vary(pick("caps", [Color("#7a3fa0"), Color("#b0407a"), Color("#2f8a80"), Color("#5a3fb0")], rng), rng, 0.1)
-	var glow: Color = pick("glow", [Color("#7dffcf"), Color("#ff7de0"), Color("#9fd0ff")], rng)
-	var lean := Vector3(rng.randf_range(-0.12, 0.12), 0, rng.randf_range(-0.12, 0.12))
-	var stem_r := maxf(0.06, h * 0.07)
-	var holder := Node3D.new()
-	holder.rotation = lean
-	n.add_child(holder)
-	part(holder, cyl(stem_r * 0.8, stem_r * 1.3, h, 10), std(Color("#d8ccc0").darkened(0.15), 0.8), Vector3(0, h * 0.5, 0))
-	var cr := h * rng.randf_range(0.35, 0.55)
-	part(holder, sphere(1.0, 16, 8, true), ExploreShaders.nature(cap_col, cap_col.lightened(0.2), 0.15, 0.0, 0.0, 0.6),
-		Vector3(0, h - cr * 0.08, 0), Vector3.ZERO, Vector3(cr, cr * 0.55, cr))
-	part(holder, cyl(cr * 0.95, cr * 0.5, cr * 0.08, 16), ExploreShaders.nature(cap_col.darkened(0.5), glow, 1.6, 0.0, 0.5),
-		Vector3(0, h - cr * 0.1, 0))
-	for i in rng.randi_range(3, 8):
-		var a := rng.randf() * TAU
-		var d := rng.randf_range(0.2, 0.8)
-		var p := Vector3(cos(a) * d * cr, 0.0, sin(a) * d * cr)
-		p.y = h - cr * 0.08 + cr * 0.55 * sqrt(maxf(0.0, 1.0 - d * d)) - 0.02
-		part(holder, sphere(cr * 0.09, 8, 4), std(glow.lightened(0.3), 0.5, 0.0, glow, 1.4), p)
-	if h > 2.0:
-		solid_cyl(n, stem_r * 1.4, h, Vector3(0, h * 0.5, 0))
+	var mi := MeshInstance3D.new()
+	mi.mesh = Fungi.grown(kind, rng.randi() % 16, small)
+	mi.material_override = Fungi.skin(kind, pick("glow", [Color("#7dffcf"), Color("#ff7de0")], rng))
+	mi.scale = Vector3.ONE * h
+	n.add_child(mi)
+	n.set_meta("grown", true)
+	if trunk > 0.0:
+		n.set_meta("trunk_r", trunk * h)
 	return n
+
+
+## A species that grows in this part of Mycelia: which = big, small, horn
+static func _species(which: String, rng: RandomNumberGenerator) -> String:
+	var f: Dictionary = palette.get("fungi", {})
+	var l: Array = f.get(which, ["agaric", "amethyst", "honey"] if which != "horn" else ["horn"])
+	return str(l[rng.randi() % l.size()])
 
 
 static func _tubes(rng: RandomNumberGenerator, col: Color, glow: Color) -> Node3D:
@@ -895,26 +925,102 @@ static func _pitcher(rng: RandomNumberGenerator) -> Node3D:
 
 static func _spire(rng: RandomNumberGenerator, col: Color, h: float, metal: float, crack: Color) -> Node3D:
 	var n := Node3D.new()
-	var mat := std(vary(col, rng, 0.08), 0.6 if metal > 0.0 else 0.95, metal)
-	var parts := rng.randi_range(3, 5)
-	var y := 0.0
-	var r := rng.randf_range(1.0, 2.0)
-	for i in parts:
-		var ph := h / parts * rng.randf_range(0.9, 1.3)
-		part(n, cyl(r * 0.7, r, ph, 7), mat, Vector3(rng.randf_range(-0.2, 0.2), y + ph * 0.5, rng.randf_range(-0.2, 0.2)), Vector3(rng.randf_range(-0.08, 0.08), rng.randf(), rng.randf_range(-0.08, 0.08)))
-		if crack != Color.BLACK and i < parts - 1:
-			part(n, torus(r * 0.72, r * 0.8, 14), std(crack, 0.5, 0.0, crack, 2.2), Vector3(0, y + ph, 0))
-		y += ph * 0.92
-		r *= 0.72
-	part(n, cyl(0.0, r, h * 0.15, 7), mat, Vector3(0, y + h * 0.07, 0))
-	solid_cyl(n, maxf(0.6, r * 2.5), y, Vector3(0, y * 0.5, 0))
+	# (Dec 23) a slender tower of layered rock with one or two smaller ones leaning on it
+	var mat := RockKit.material(_quant(vary(col.lightened(0.12), rng, 0.06)), Color(moss_col, 1.0), moss_col.a * 0.6, -999.0, Color.WHITE, crack * (0.9 if metal > 0.0 else 0.4))
+	var r := h * rng.randf_range(0.11, 0.16) + 0.5
+	for i in rng.randi_range(2, 4):
+		var hh := h * (1.0 if i == 0 else rng.randf_range(0.3, 0.7))
+		var rr := r * (1.0 if i == 0 else rng.randf_range(0.45, 0.75))
+		var a := rng.randf() * TAU
+		var mi := MeshInstance3D.new()
+		mi.mesh = RockKit.tower(rng, rr, rr * rng.randf_range(0.8, 1.1), hh)
+		mi.material_override = mat
+		if i > 0:
+			mi.position = Vector3(cos(a), 0, sin(a)) * (r + rr * 0.45)
+			mi.rotation = Vector3(sin(a) * -0.08, rng.randf() * TAU, cos(a) * 0.08)
+		n.add_child(mi)
+	return n
+
+
+## The big versions of the crystals (Minerals): [colours, smallest, biggest (m, built 1 m tall), pulse]
+const MINERAL := {
+	"beads": [[Color("#2c3a30"), Color("#3a2c26")], 0.3, 0.7, 0.0],
+	"geode": [[Color("#8a5ad0"), Color("#3fb0c8"), Color("#e0a040"), Color("#d8608a")], 1.6, 4.5, 0.0],
+	"obsidian": [[Color("#15131a"), Color("#1c1512")], 1.5, 5.0, 0.0],
+	"rimefan": [[Color("#e4f0f8"), Color("#c4e0f4")], 1.2, 3.6, 0.0],
+	"penitente": [[Color("#eef5fb"), Color("#d0e6f6")], 3.0, 8.0, 0.0],
+	"frostflower": [[Color("#e4f2fc")], 0.5, 1.0, 0.0],
+	"sulfur": [[Color("#e8c820"), Color("#f0dc50")], 0.9, 2.4, 0.0],
+	"ironbloom": [[Color("#7a3a20"), Color("#a05a2a"), Color("#4a3230")], 1.0, 3.0, 0.0],
+	"fulgurite": [[Color("#b8a894"), Color("#8f8aa8")], 2.5, 7.5, 0.6],
+	"bismuth": [[Color("#c8b8d8")], 1.2, 4.0, 0.0],
+	"sandrose": [[Color("#c89a6a"), Color("#d8b080"), Color("#b87a52")], 1.2, 4.2, 0.0],
+	"halite": [[Color("#f4e8e0"), Color("#f0c8c0")], 1.0, 3.0, 0.0],
+	"selenite": [[Color("#f6ecd0"), Color("#ffe4b0")], 4.0, 13.0, 0.0],
+}
+
+
+static func _mineral(kind: String, rng: RandomNumberGenerator) -> Node3D:
+	var m: Array = MINERAL[kind]
+	var cs: Array = m[0]
+	var n := Node3D.new()
+	var s := rng.randf_range(float(m[1]), float(m[2]))
+	n.add_child(Minerals.prop(rng, kind, cs[rng.randi() % cs.size()], s, 1.0 if float(m[3]) == 0.0 else 4.0, float(m[3])))
+	# its smaller brothers around it
+	for i in rng.randi_range(1, 3):
+		var a := rng.randf() * TAU
+		var c := Minerals.prop(rng, kind, cs[rng.randi() % cs.size()], s * rng.randf_range(0.22, 0.5), 1.0 if float(m[3]) == 0.0 else 4.0, float(m[3]))
+		c.position = Vector3(cos(a), 0, sin(a)) * s * rng.randf_range(0.45, 0.8)
+		n.add_child(c)
+	return n
+
+
+## A smoking vent with a yellow sulphur rim
+static func _fumarole(rng: RandomNumberGenerator) -> Node3D:
+	var n := Node3D.new()
+	var s := rng.randf_range(1.5, 4.0)
+	n.add_child(Minerals.prop(rng, "fumarole", [Color("#d8b420"), Color("#e8d050"), Color("#c87a20")][rng.randi() % 3], s))
+	for i in 3:
+		var a := rng.randf() * TAU
+		var c := Minerals.prop(rng, "sulfur", Color("#e8c820"), rng.randf_range(0.5, 1.1))
+		c.position = Vector3(cos(a), 0, sin(a)) * s * rng.randf_range(0.5, 0.8)
+		n.add_child(c)
+	var p := CPUParticles3D.new()
+	p.amount = 14
+	p.lifetime = 3.6
+	p.preprocess = 3.0
+	p.local_coords = false
+	p.position = Vector3(0, s * 0.98, 0)
+	p.direction = Vector3.UP
+	p.spread = 12.0
+	p.initial_velocity_min = 0.5
+	p.initial_velocity_max = 1.1
+	p.gravity = Vector3.ZERO
+	p.scale_amount_min = 0.5
+	p.scale_amount_max = 1.0
+	var curve := Curve.new()
+	curve.add_point(Vector2(0, 0.25))
+	curve.add_point(Vector2(1, 1.0))
+	p.scale_amount_curve = curve
+	p.mesh = Particles.soft_quad(0.9)
+	p.material_override = Particles.material(Color(0.92, 0.88, 0.74, 0.30), false)
+	var g := Gradient.new()
+	g.set_color(0, Color(1.0, 0.95, 0.8, 0.55))
+	g.set_color(1, Color(0.7, 0.66, 0.6, 0.0))
+	p.color_ramp = g
+	p.visibility_range_end = 60.0
+	n.add_child(p)
 	return n
 
 
 static func _geyser(rng: RandomNumberGenerator) -> Node3D:
 	var n := Node3D.new()
-	part(n, cyl(0.6, 1.8, 1.2, 10), std(Color("#4a3a30"), 0.9), Vector3(0, 0.4, 0))
-	part(n, cyl(0.55, 0.55, 0.05, 10), std(Color("#ff7a2a"), 0.5, 0.0, Color("#ff5a10"), 3.0), Vector3(0, 1.0, 0))
+	# (Dec 26: a cone of layers with a glowing crater, before it was a plain brown cone with a disc on top)
+	var cone := MeshInstance3D.new()
+	cone.mesh = RockKit.vent(rng, rng.randf_range(2.6, 3.4), 0.62, rng.randf_range(1.3, 1.9))
+	cone.material_override = RockKit.material(_quant(vary(Color("#6a4a38"), rng, 0.08)), Color("#c8a060"), 0.25, -999.0, Color.WHITE, Color.BLACK, Color("#ff7a2a"))
+	n.add_child(cone)
+	part(n, cyl(0.42, 0.42, 0.05, 10), std(Color("#ff7a2a"), 0.5, 0.0, Color("#ff5a10"), 3.0), Vector3(0, cone.mesh.get_aabb().end.y - 0.55, 0))
 	var p := CPUParticles3D.new()
 	p.amount = 60
 	p.lifetime = 2.6
@@ -944,14 +1050,25 @@ static func _geyser(rng: RandomNumberGenerator) -> Node3D:
 
 
 static func _arch(rng: RandomNumberGenerator) -> Node3D:
+	return _stone_arch(rng, rng.randf_range(6.0, 11.0), rng.randf_range(6.0, 10.0), rng.randf_range(1.3, 1.9), RockKit.material(Color("#4a4664"), Color(moss_col, 1.0), moss_col.a, -999.0, Color.WHITE, Color("#4f8fff") * 0.35))
+
+
+## A natural arch: one bow of rock with broad feet, thinner at the top
+static func _stone_arch(rng: RandomNumberGenerator, w: float, h: float, thick: float, mat: Material) -> Node3D:
 	var n := Node3D.new()
-	var mat := std(Color("#3f3c56"), 0.95)
-	var w := rng.randf_range(6.0, 12.0)
-	var h := rng.randf_range(7.0, 13.0)
-	for s: float in [-1.0, 1.0]:
-		part(n, cyl(1.0, 1.6, h, 8), mat, Vector3(s * w * 0.5, h * 0.5, 0), Vector3(0, 0, -s * 0.08))
-		solid_cyl(n, 1.4, h, Vector3(s * w * 0.5, h * 0.5, 0))
-	part(n, box(Vector3(w + 2.5, 1.8, 2.2)), mat, Vector3(0, h + 0.3, 0), Vector3(0, 0, rng.randf_range(-0.06, 0.06)))
+	var mi := MeshInstance3D.new()
+	mi.mesh = RockKit.arch(rng, w, h, thick)
+	mi.material_override = mat
+	n.add_child(mi)
+	for i in rng.randi_range(3, 6):
+		var bl := MeshInstance3D.new()
+		bl.mesh = boulder_mesh(rng.randi())
+		bl.material_override = mat
+		var sz := rng.randf_range(0.4, 1.1)
+		bl.position = Vector3(w * 0.5 * (1.0 if rng.randf() < 0.5 else -1.0) + rng.randf_range(-1.8, 1.8), -0.1 * sz, rng.randf_range(1.4, 3.0) * (1.0 if rng.randf() < 0.5 else -1.0))
+		bl.rotation.y = rng.randf() * TAU
+		bl.scale = Vector3.ONE * sz
+		n.add_child(bl)
 	n.rotation.y = rng.randf() * TAU
 	return n
 
@@ -970,107 +1087,20 @@ static func _cap_colors(rng: RandomNumberGenerator) -> Array:
 	return [vary(pick("caps", [Color("#7a3fa0"), Color("#2f8a80")], rng), rng, 0.1), pick("glow", [Color("#7dffcf"), Color("#ff7de0")], rng)]
 
 
-## Several caps stacked on one stem like a pagoda
-static func _tiered(rng: RandomNumberGenerator) -> Node3D:
-	var n := Node3D.new()
-	var cc := _cap_colors(rng)
-	var h := rng.randf_range(5.0, 11.0)
-	part(n, cyl(0.25, 0.5, h, 10), std(Color("#d8ccc0").darkened(0.2), 0.8), Vector3(0, h * 0.5, 0))
-	var tiers := rng.randi_range(3, 4)
-	for i in tiers:
-		var y := h * (0.45 + 0.55 * float(i) / (tiers - 1))
-		var r := h * 0.32 * (1.0 - float(i) / tiers * 0.6)
-		var cap: Color = Color(cc[0]).lerp(cc[1], float(i) / tiers * 0.4)
-		part(n, sphere(1.0, 16, 6, true), ExploreShaders.nature(cap, cap, 0.12, 0.0, 0.0, 0.55), Vector3(0, y, 0), Vector3.ZERO, Vector3(r, r * 0.3, r))
-		part(n, torus(r * 0.95, r * 1.02, 24), ExploreShaders.nature(cc[1], cc[1], 2.0, 0.0, 0.6), Vector3(0, y + 0.02, 0))
-	solid_cyl(n, 0.6, h, Vector3(0, h * 0.5, 0))
-	return n
-
-
-## Trumpet-shaped fungi in a cluster, glowing inside
-static func _trumpets(rng: RandomNumberGenerator) -> Node3D:
-	var n := Node3D.new()
-	var cc := _cap_colors(rng)
-	for i in rng.randi_range(2, 5):
-		var h := rng.randf_range(1.5, 5.0)
-		var t := Node3D.new()
-		t.position = Vector3(rng.randf_range(-1.2, 1.2), 0, rng.randf_range(-1.2, 1.2))
-		t.rotation = Vector3(rng.randf_range(-0.2, 0.2), 0, rng.randf_range(-0.2, 0.2))
-		n.add_child(t)
-		part(t, cyl(h * 0.28, h * 0.05, h, 14), ExploreShaders.nature(vary(cc[0], rng), Color(cc[0]).lightened(0.2), 0.15, 0.03, 0.0, 0.5), Vector3(0, h * 0.5, 0))
-		part(t, cyl(h * 0.26, h * 0.26, 0.04, 14), ExploreShaders.nature(cc[1], cc[1], 2.2, 0.03, 0.7), Vector3(0, h * 0.97, 0))
-	solid_cyl(n, 1.0, 3.0, Vector3(0, 1.5, 0))
-	return n
-
-
-## Glowing threads hanging from the rim of a cap
-static func _add_veil(n: Node3D, rng: RandomNumberGenerator) -> void:
-	var holder := n.get_child(0) as Node3D
-	if holder == null:
-		return
-	var top := 0.0
-	var r := 1.5
-	for c in holder.get_children():
-		var mi := c as MeshInstance3D
-		if mi and mi.scale.x > r:
-			r = mi.scale.x
-			top = mi.position.y
-	if top < 0.2:
-		return                       # (no cap found: no veil - a zero-length thread breaks the mesh)
-	var glow := pick("glow", [Color("#4ff2ff")], rng)
-	var mat := ExploreShaders.nature(glow, glow, 1.6, 0.06, 0.5)
-	for i in 22:
-		var a := TAU * i / 22.0
-		var l := rng.randf_range(top * 0.3, top * 0.8)
-		part(holder, cyl(0.015, 0.02, l, 4), mat, Vector3(cos(a) * r * 0.92, top - l * 0.5, sin(a) * r * 0.92))
-
-
-static func _puffballs(rng: RandomNumberGenerator) -> Node3D:
-	var n := Node3D.new()
-	var cc := _cap_colors(rng)
-	for i in rng.randi_range(2, 5):
-		var r := rng.randf_range(0.3, 1.2)
-		var p := Vector3(rng.randf_range(-1.0, 1.0), r * 0.85, rng.randf_range(-1.0, 1.0))
-		part(n, sphere(1.0, 16, 10), ExploreShaders.nature(Color(cc[0]).lightened(0.25), cc[1], 0.25, 0.0, 0.3, 0.7), p, Vector3.ZERO, Vector3(r, r * 0.9, r))
-		for k in 6:
-			var d := Vector3(rng.randfn(), absf(rng.randfn()), rng.randfn()).normalized()
-			part(n, sphere(r * 0.08, 6, 3), std(cc[1], 0.4, 0.0, cc[1], 2.0), p + d * r * 0.95)
-	return n
-
-
-## Branching coral-like fungus with glowing tips
-static func _coral_fungus(rng: RandomNumberGenerator) -> Node3D:
-	var n := Node3D.new()
-	var cc := _cap_colors(rng)
-	var body := ExploreShaders.nature(vary(cc[0], rng).lightened(0.1), Color.BLACK, 1.0, 0.02, 0.0, 0.6)
-	var tip := std(cc[1], 0.4, 0.0, cc[1], 2.5)
-	for i in rng.randi_range(4, 7):
-		var h := rng.randf_range(0.8, 2.0)
-		var b := Node3D.new()
-		b.rotation = Vector3(rng.randf_range(-0.5, 0.5), rng.randf() * TAU, rng.randf_range(-0.5, 0.5))
-		n.add_child(b)
-		part(b, cyl(0.05, 0.12, h, 6), body, Vector3(0, h * 0.5, 0))
-		for k in 3:
-			var c := Node3D.new()
-			c.position = Vector3(0, h * rng.randf_range(0.5, 0.95), 0)
-			c.rotation = Vector3(rng.randf_range(-0.9, 0.9), rng.randf() * TAU, 0)
-			b.add_child(c)
-			var l := h * rng.randf_range(0.3, 0.6)
-			part(c, cyl(0.02, 0.05, l, 5), body, Vector3(0, l * 0.5, 0))
-			part(c, sphere(0.06, 6, 3), tip, Vector3(0, l, 0))
-	return n
-
-
-## Bracket fungi growing out of the side of a rock
+## Shelves of oyster mushrooms growing out of the side of a rock, two or three groups
 static func _shelf(rng: RandomNumberGenerator) -> Node3D:
 	var n := rock(rng, Color("#3a2e3a"), rng.randf_range(0.9, 1.6))
-	var cc := _cap_colors(rng)
-	for i in rng.randi_range(4, 8):
-		var a := rng.randf() * TAU
-		var y := rng.randf_range(0.3, 1.2)
-		var r := rng.randf_range(0.3, 0.7)
-		part(n, sphere(1.0, 14, 5, true), ExploreShaders.nature(vary(cc[0], rng), cc[1], 0.3, 0.0, 0.4, 0.6),
-			Vector3(cos(a) * 0.9, y, sin(a) * 0.9), Vector3(0, -a, 0), Vector3(r, r * 0.25, r * 0.7))
+	var glow := pick("glow", [Color("#7dffcf")], rng)
+	var a := rng.randf() * TAU
+	for i in rng.randi_range(2, 3):
+		var mi := MeshInstance3D.new()
+		var sk := "oyster" if rng.randf() < 0.6 else "bracket"
+		mi.mesh = Fungi.grown(sk, rng.randi() % 16, 1)
+		mi.material_override = Fungi.skin(sk, glow)
+		var out := Vector3(cos(a), 0, sin(a))
+		mi.transform = Transform3D(Basis(Vector3.UP, PI * 0.5 - a).scaled(Vector3.ONE * rng.randf_range(0.9, 1.35)), out * 0.52 + Vector3(0, rng.randf_range(-0.05, 0.2), 0))
+		n.add_child(mi)
+		a += rng.randf_range(1.6, 2.6)
 	return n
 
 
@@ -1090,20 +1120,15 @@ static func _moss(rng: RandomNumberGenerator) -> Node3D:
 # ---------------------------------------------------------------- Glacia ice
 ## An arch of coloured ice - a small ice cave you can walk through
 static func _ice_arch(rng: RandomNumberGenerator) -> Node3D:
-	var n := Node3D.new()
-	var ic := pick("ice", [Color("#3f7fe0")], rng)
-	var mat := std(ic, 0.05, 0.25, pick("glow", [Color("#3f8fff")], rng), 0.35, 0.85)
 	var w := rng.randf_range(6.0, 10.0)
-	var h := rng.randf_range(4.0, 7.0)
-	for sx: float in [-1.0, 1.0]:
-		part(n, cyl(1.0, 1.8, h, 7), mat, Vector3(sx * w * 0.5, h * 0.5, 0), Vector3(0, rng.randf(), -sx * 0.12))
-		solid_cyl(n, 1.5, h, Vector3(sx * w * 0.5, h * 0.5, 0))
-	for i in 7:
-		var a := PI * i / 6.0
-		part(n, sphere(1.0, 10, 6), mat, Vector3(-cos(a) * w * 0.5, h + sin(a) * h * 0.35, 0), Vector3(0, 0, a), Vector3(1.6, 1.0, 1.8))
-	# icicles
-	for i in 8:
-		part(n, cyl(0.12, 0.0, rng.randf_range(0.6, 1.6), 6), mat, Vector3(rng.randf_range(-w * 0.35, w * 0.35), h - 0.4, rng.randf_range(-0.8, 0.8)), Vector3(PI, 0, 0))
+	var h := rng.randf_range(5.0, 8.0)
+	var mat := _ice_mat(Color("#6fa6d0"))
+	var n := _stone_arch(rng, w, h, rng.randf_range(1.2, 1.7), mat)
+	# icicles under the bow
+	for i in 14:
+		var a := rng.randf_range(0.28, 0.72) * PI
+		var l := rng.randf_range(0.5, 1.6)
+		part(n, cyl(0.10, 0.0, l, 6), mat, Vector3(-cos(a) * w * 0.5, sin(a) * h - 1.2 - l * 0.5, rng.randf_range(-0.6, 0.6)))
 	return n
 
 

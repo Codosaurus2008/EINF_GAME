@@ -1,20 +1,21 @@
 class_name GenmodLab
 extends Control
-## The genmod lab of one planet (opened from the planet's menu on the galaxy map). It shows only
-## the animals of that planet you brought up to the ship, each with a picture of how it looks.
-## Choose three (1st: body and legs, 2nd: head, 3rd: back and tail) and attempt the fusion for
-## shards. Some species fuse much more easily than others. A failed attempt uses up the animals,
-## but you choose a consolation: your shards back, or one of the three animals back into the lab.
+## The fusion lab: three animals of a planet always become that planet's own creature. (Dec 25)
+## There is nothing to choose about its body any more. What counts is how well the animals fuse: the
+## rarer and the harder to catch, the better (Nature.rank); and where they were caught gives the
+## creature its traits. A failed attempt uses up the animals, but you choose a consolation: your
+## shards back, or one of the three animals; and the next attempt is a little more likely to work.
 
 var pid := ""
 var picks: Array = []            # indices into the lab's list, in the order chosen
 var status := ""                 # last result (text)
 var status_col := UI.SOFT
 var on_done: Callable            # called after a successful fusion (the new creature)
-var portraits := {}              # species id -> SubViewport
+var photo: AnimalPhoto           # the animals' pictures
 var body: VBoxContainer
 var tank_bar: ProgressBar        # the fusion in progress
 var tank_label: Label
+var hurry_b: Button = null       # finish it now, for shards
 var shown_done := false          # (the panel is rebuilt once when the fusion is over)
 
 
@@ -29,6 +30,13 @@ static func open(parent: Control, planet_id: String, done: Callable = Callable()
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	var before := Snd.playing()
+	Snd.music("lab", 1.6)
+	tree_exited.connect(func() -> void:
+		if Snd.playing() == "lab":
+			Snd.music(before if before != "lab" else "orbit", 1.6))
+	photo = AnimalPhoto.new()
+	add_child(photo)
 	var dim := ColorRect.new()
 	dim.color = Color(0, 0, 0, 0.72)
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -41,8 +49,8 @@ func _ready() -> void:
 	body.add_theme_constant_override("separation", 8)
 	p.add_child(body)
 	_refresh()
-	UI.guide_button(self, "The genmod lab",
-		"Pick 3 animals: the 1st gives the body, the 2nd the head, the 3rd the back. Some species fuse better than others - the chance is shown.\n\nTraits from where an animal was caught (storm, night, deep sea ...) go over to the creature. The field guide shows each planet's legend recipe: it always works.",
+	UI.guide_button(self, "The fusion lab",
+		"Any 3 animals of a planet become that planet's own creature - if it works. The rarer an animal is and the harder it is to catch, the better it fuses. Every failure makes the next try a little better.\n\nWhere an animal was caught (in a storm, at night, in the deep sea ...) gives the creature a trait. The field guide shows each planet's legend recipe: it always works.",
 		UI.PINK, Vector2(1080, 676), Vector2(860, 450), 360.0)
 
 
@@ -62,13 +70,27 @@ func _names() -> Array:
 func _refresh() -> void:
 	for c in body.get_children():
 		c.queue_free()
-	var pl: Dictionary = Game.planet(Game.planet_index(pid))
+	var n := Game.planet_index(pid)
+	var pl: Dictionary = Game.planet(n)
 	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
 	body.add_child(head)
-	var title := UI.label("Genmod lab  ·  animals of %s" % pl["name"], 24, UI.PINK)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for d: int in [-1, 1]:
+		var sw := UI.button("‹" if d < 0 else "›", UI.CYAN, Vector2(38, 36), 20)
+		var to := _next_planet(n, d)
+		sw.disabled = to < 0
+		sw.pressed.connect(func() -> void:
+			pid = str(Game.planet(to)["id"])
+			picks.clear()
+			status = ""
+			_refresh())
+		head.add_child(sw)
+	var title := UI.label("Fusion lab  ·  %s" % pl["name"], 24, UI.PINK)
 	head.add_child(title)
-	head.add_child(UI.label("%s shards   " % Game.shards_text(), 17, UI.CYAN))
+	var sub := UI.caption("3 animals = 1 %s" % CreatureSpecies.name_of(pid), UI.SOFT)
+	sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(sub)
+	head.add_child(UI.label("%s shards   " % Game.shards_text(), 17, UI.SHARD))
 	var close := UI.button("Close", UI.CYAN, Vector2(100, 38), 15)
 	close.pressed.connect(queue_free)
 	head.add_child(close)
@@ -77,30 +99,32 @@ func _refresh() -> void:
 	_tank()
 	var pool := _pool()
 	if pool.is_empty():
-		body.add_child(UI.wrap_label("No animals of %s on board. Land there, carry animals to your capsule (E) and fly up to the ship - they come into this lab." % pl["name"], 16, UI.SOFT, 1040))
+		body.add_child(UI.wrap_label("No animals of %s on board. Land there and catch some with bio-orbs (1) - when you fly up they come into this lab." % pl["name"], 16, UI.SOFT, 1040))
 		return
-	body.add_child(UI.wrap_label("Choose 3 animals: the 1st gives the body and legs, the 2nd the head, the 3rd the back and tail. The fusion makes one %s fighting creature with %s's element - if it works. Traits from where the animals were caught (storm, night ...) go over to the creature." % [pl["species"], pl["name"]], 14, UI.SOFT, 1040))
+	_bench(pl)
 	if Game.legend_unlocked(pid):
-		body.add_child(UI.wrap_label("Legend recipe unlocked: %s  ->  %s (always works, +20%% health and attack)" % [AnimalTraits.names(Game.legend_recipe(pid)), Game.legend_name(pid)], 14, UI.GOLD, 1040))
-	# the animals you have, each with its picture
+		body.add_child(UI.label("Legend recipe:  %s  =  %s" % [AnimalTraits.names(Game.legend_recipe(pid)), Game.legend_name(pid)], 15, UI.GOLD))
+	# the animals you have: one card for each kind, the best ones first
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(1060, 330)
+	scroll.custom_minimum_size = Vector2(1068, 222)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	body.add_child(scroll)
 	var grid := GridContainer.new()
-	grid.columns = 6
+	grid.columns = 7
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 10)
 	scroll.add_child(grid)
+	var kinds := {}
 	for i in pool.size():
-		grid.add_child(_card(i, str(pool[i])))
-	# the chosen ones and the chance
+		var e := str(pool[i])
+		if not kinds.has(e):
+			kinds[e] = []
+		(kinds[e] as Array).append(i)
+	var order: Array = kinds.keys()
+	order.sort_custom(func(x: String, y: String) -> bool: return AnimalTraits.fusibility(CatchTraits.species_of(x)) > AnimalTraits.fusibility(CatchTraits.species_of(y)))
+	for e2: String in order:
+		grid.add_child(_card(e2, kinds[e2]))
 	var names := _names()
-	var roles := ["body and legs", "head", "back and tail"]
-	for k in names.size():
-		var t := AnimalTraits.of(CatchTraits.species_of(str(names[k])))
-		var tr := CatchTraits.trait_of(str(names[k]))
-		body.add_child(UI.label("%d.  %s  ->  %s%s" % [k + 1, t["name"], roles[k], ("   ·   " + CatchTraits.label(tr)) if tr != "" else ""], 15, UI.TEXT))
 	var bottom := HBoxContainer.new()
 	bottom.add_theme_constant_override("separation", 14)
 	body.add_child(bottom)
@@ -109,70 +133,183 @@ func _refresh() -> void:
 	if not Game.genmod_job.is_empty():
 		why = "The fusion tank is busy"
 	var secs := Game.genmod_time(pid, names) if names.size() == Game.SAMPLES_PER_CREATURE else 0.0
-	var go := UI.button("Start the fusion  ·  %d shards%s" % [price, ("  ·  %s" % _time(secs)) if secs > 0.0 else ""], UI.PINK, Vector2(420, 48), 16)
+	var go := UI.primary("Start the fusion  ·  %d shards%s" % [price, ("  ·  %s" % Game.time_text(secs)) if secs > 0.0 else ""], UI.GOLD, Vector2(420, 48), 16)
 	go.disabled = why != ""
 	go.pressed.connect(_attempt)
 	bottom.add_child(go)
-	var back := UI.button("Bring them back to %s" % pl["name"], UI.GREY.lightened(0.3), Vector2(320, 48), 15)
+	var top := UI.button("Take the best three", UI.GREEN, Vector2(200, 48), 15)
+	top.disabled = pool.size() < Game.SAMPLES_PER_CREATURE
+	top.pressed.connect(_best)
+	bottom.add_child(top)
+	var back := UI.button("Bring them back to %s" % pl["name"], UI.GREY.lightened(0.3), Vector2(290, 48), 15)
 	back.disabled = names.is_empty()
 	back.pressed.connect(_release)
 	bottom.add_child(back)
-	if names.size() == Game.SAMPLES_PER_CREATURE:
-		var ch := Game.fuse_chance(names, pid)
-		if Game.is_legend_recipe(pid, names):
-			bottom.add_child(UI.label("Legend recipe!  100 %%  ->  %s" % Game.legend_name(pid), 18, UI.GOLD))
-		else:
-			bottom.add_child(UI.label("Chance: %d %%" % int(round(ch * 100.0)), 20, UI.GREEN if ch >= 0.6 else (UI.GOLD if ch >= 0.35 else UI.RED)))
-	elif why != "":
-		bottom.add_child(UI.label(why, 14, UI.SOFT))
+	if why != "" and names.size() == Game.SAMPLES_PER_CREATURE:
+		bottom.add_child(UI.label(why, 15, UI.ORANGE))
 	if status != "":
 		body.add_child(UI.wrap_label(status, 16, status_col, 1040))
 
 
-## One animal: its picture, its name, how easily it fuses; click to choose / unchoose
-func _card(i: int, entry: String) -> Control:
+## The next freed planet (in this direction) with animals in the lab, -1 = none
+func _next_planet(n: int, d: int) -> int:
+	var k := n + d
+	while k >= 0 and k <= mini(Game.conquered, Game.SUN - 1):
+		if Game.sample_count(str(Game.planet(k)["id"])) > 0:
+			return k
+		k += d
+	return -1
+
+
+## The three animals that fuse best
+func _best() -> void:
+	var pool := _pool()
+	var l: Array = range(pool.size())
+	l.sort_custom(func(x: int, y: int) -> bool: return AnimalTraits.fusibility(CatchTraits.species_of(str(pool[x]))) > AnimalTraits.fusibility(CatchTraits.species_of(str(pool[y]))))
+	picks = l.slice(0, Game.SAMPLES_PER_CREATURE)
+	status = ""
+	_refresh()
+
+
+static func _fuse_ink(f: float) -> Color:
+	return UI.INK_GREEN if f >= 0.62 else (UI.INK_RED if f < 0.38 else UI.INK_GOLD)
+
+
+## The bench: three tubes whose light runs into the fusion chamber, where the planet's creature
+## takes shape - always the same one; the ring shows how likely it is to live
+func _bench(pl: Dictionary) -> void:
+	var names := _names()
+	var col := Color(pl["accent"]).lerp(Color.WHITE, 0.2)
+	var bench := Control.new()
+	bench.custom_minimum_size = Vector2(1068, 212)
+	body.add_child(bench)
+	preview_node = bench
+	var full := names.size() == Game.SAMPLES_PER_CREATURE
+	var pu: Dictionary = Game.preview_unit(pid, names if not names.is_empty() else [])
+	var legend := full and Game.is_legend_recipe(pid, names)
+	var ch := 1.0 if legend else (Game.fuse_chance(names, pid) if full else 0.0)
+	for k in 3:
+		var has := k < names.size()
+		var box := PanelContainer.new()
+		box.position = Vector2(k * 212.0, 0)
+		box.size = Vector2(196, 208)
+		box.custom_minimum_size = Vector2(196, 208)
+		if has:
+			UI.paper(box, func() -> Array: return [1, UI.INK_RED], 12.0)
+		else:
+			var cs := UI.card()
+			cs.set_content_margin_all(12)
+			cs.bg_color = Color(0.93, 0.88, 0.78, 0.03)
+			box.add_theme_stylebox_override("panel", cs)
+		bench.add_child(box)
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 0)
+		box.add_child(vb)
+		vb.add_child(UI.caption("Tube %d" % (k + 1), UI.INK_RED if has else UI.SOFT))
+		if has:
+			var sid := CatchTraits.species_of(str(names[k]))
+			var f := AnimalTraits.fusibility(sid)
+			var pic := TextureRect.new()
+			pic.custom_minimum_size = Vector2(172, 108)
+			pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			photo.into(pic, sid)
+			vb.add_child(pic)
+			var nm := UI.label(str(AnimalTraits.of(sid)["name"]), 15, UI.INK)
+			nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			vb.add_child(nm)
+			var fl := UI.label("fuses %d %%" % int(round(f * 100.0)), 14, _fuse_ink(f))
+			fl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			vb.add_child(fl)
+		else:
+			var gap := Control.new()
+			gap.custom_minimum_size = Vector2(0, 58)
+			vb.add_child(gap)
+			var w := UI.wrap_label("Put an animal in: click one below", 14, UI.SOFT, 170)
+			w.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			vb.add_child(w)
+	bench.draw.connect(func() -> void:
+		var tm := Time.get_ticks_msec() / 1000.0
+		var m := Vector2(800, 104)
+		for i in 9:
+			bench.draw_circle(m, 118.0 - i * 11.0, Color(col, (0.012 + 0.012 * names.size()) * (0.85 + 0.15 * sin(tm * 2.0))))
+		# the light of the three tubes
+		for k in 3:
+			var on := k < names.size()
+			var pts := PackedVector2Array()
+			var pc := PackedColorArray()
+			var from := Vector2(630.0, 40.0 + k * 62.0)
+			for i in 36:
+				var q := i / 35.0
+				pts.append(from.lerp(m + Vector2(-46, (k - 1) * 26.0), q) + Vector2(0, sin(q * 8.0 - tm * 3.0 + k * 2.0) * 7.0 * sin(q * PI)))
+				pc.append(Color(UI.PINK if on else Color(0.60, 0.56, 0.48), (0.85 if on else 0.18) * (0.45 + 0.55 * sin(q * 12.0 - tm * 6.0))))
+			bench.draw_polyline_colors(pts, pc, 2.6, true)
+		Icons.draw(bench, "chamber_empty", m, 106.0)
+		var a := 0.30 + 0.70 * names.size() / float(Game.SAMPLES_PER_CREATURE)
+		bench.draw_set_transform(Vector2(0, sin(tm * 1.6) * 3.0), 0.0, Vector2.ONE)
+		CreatureSprites.draw(bench, pu, m + Vector2(0, 14), 30.0, a, "")
+		bench.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		for i in 6:
+			bench.draw_circle(m + Vector2(sin(tm * 0.9 + i * 1.7) * 38.0, 56.0 - fposmod(tm * 22.0 + i * 21.0, 118.0)), 1.6 + (i % 3) * 0.7, Color(1, 1, 1, 0.5 * a), true, -1.0, true)
+		# the chance as a ring
+		if full:
+			var cc := UI.GOLD if legend or (ch >= 0.35 and ch < 0.6) else (UI.GREEN if ch >= 0.6 else UI.RED)
+			var rm := Vector2(990, 76)
+			bench.draw_arc(rm, 50.0, 0, TAU, 72, Color(1, 1, 1, 0.10), 9.0, true)
+			bench.draw_arc(rm, 50.0, -PI * 0.5, -PI * 0.5 + TAU * maxf(ch, 0.01), 72, cc, 9.0, true)
+			bench.draw_string(UI.head_font(), rm + Vector2(-50, 11), "%d %%" % int(round(ch * 100.0)), HORIZONTAL_ALIGNMENT_CENTER, 100, 28, UI.TEXT)
+			bench.draw_string(UI.font(), rm + Vector2(-78, 78), Game.legend_name(pid) if legend else "chance that it works", HORIZONTAL_ALIGNMENT_CENTER, 156, 14, UI.GOLD if legend else UI.SOFT)
+			if Game.fuse_luck > 0.0 and not legend:
+				bench.draw_string(UI.font(), rm + Vector2(-88, 98), "+%d %% learned from failures" % int(round(Game.fuse_luck * 100.0)), HORIZONTAL_ALIGNMENT_CENTER, 176, 13, UI.GREEN)
+		else:
+			bench.draw_string(UI.font(), Vector2(912, 108), "%d of 3 animals" % names.size(), HORIZONTAL_ALIGNMENT_CENTER, 156, 16, UI.SOFT))
+
+
+## One kind of animal: its picture, how many you have, how well it fuses; click to put one in a
+## tube, click again when all you have of it are in to take them out
+func _card(entry: String, who: Array) -> Control:
 	var sid := CatchTraits.species_of(entry)
 	var tr := CatchTraits.trait_of(entry)
-	var t := AnimalTraits.of(sid)
-	var order := picks.find(i)
+	var inside := who.filter(func(i: int) -> bool: return picks.has(i)).size()
 	var b := Button.new()
-	b.custom_minimum_size = Vector2(165, 222)
-	b.toggle_mode = true
-	b.button_pressed = order >= 0
+	b.custom_minimum_size = Vector2(143, 186)
 	b.focus_mode = Control.FOCUS_NONE
+	UI.paper(b, func() -> Array: return [1 if inside > 0 else (2 if b.is_hovered() else 0), UI.INK_RED if inside > 0 else UI.INK_SOFT])
 	var vb := VBoxContainer.new()
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	b.add_child(vb)
 	var pic := TextureRect.new()
-	pic.custom_minimum_size = Vector2(160, 140)
+	pic.custom_minimum_size = Vector2(139, 106)
 	pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pic.texture = _portrait(sid)
+	photo.into(pic, sid)
 	vb.add_child(pic)
-	var nm := UI.label(("%d. " % (order + 1) if order >= 0 else "") + str(t["name"]), 13, UI.GREEN if order >= 0 else UI.TEXT)
-	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	nm.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	nm.custom_minimum_size = Vector2(160, 0)
-	nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(nm)
 	var f := AnimalTraits.fusibility(sid)
-	var fl := UI.label("fuses easily" if f >= 0.62 else ("fuses poorly" if f < 0.38 else "fuses fairly well"), 12, UI.GREEN if f >= 0.62 else (UI.RED if f < 0.38 else UI.GOLD))
-	fl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	fl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(fl)
-	var tl := UI.label(CatchTraits.name_of(tr) if tr != "" else " ", 12, CatchTraits.color(tr))
-	tl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	tl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for l: Array in [[str(AnimalTraits.of(sid)["name"]), 13, UI.INK_RED if inside > 0 else UI.INK],
+			["fuses %d %%" % int(round(f * 100.0)), 13, _fuse_ink(f)], [CatchTraits.name_of(tr) if tr != "" else " ", 12, UI.INK_SOFT]]:
+		var lb := UI.label(str(l[0]), int(l[1]), l[2])
+		lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lb.clip_text = true
+		lb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		lb.custom_minimum_size = Vector2(139, 0)
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vb.add_child(lb)
 	if tr != "":
-		tl.tooltip_text = CatchTraits.label(tr)
-	vb.add_child(tl)
-	b.pressed.connect(func():
-		if picks.has(i):
-			picks.erase(i)
-		elif picks.size() < Game.SAMPLES_PER_CREATURE:
-			picks.append(i)
+		b.tooltip_text = CatchTraits.label(tr)
+	if who.size() > 1 or inside > 0:
+		var tag := UI.label("%d / %d" % [inside, who.size()] if inside > 0 else "x %d" % who.size(), 15, UI.INK_RED if inside > 0 else UI.INK)
+		tag.position = Vector2(10, 5)
+		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(tag)
+	b.pressed.connect(func() -> void:
+		var free := who.filter(func(i: int) -> bool: return not picks.has(i))
+		if free.is_empty() or picks.size() >= Game.SAMPLES_PER_CREATURE:
+			picks = picks.filter(func(i: int) -> bool: return not who.has(i))
+		else:
+			picks.append(free[0])
 		status = ""
 		_refresh())
 	return b
@@ -189,14 +326,6 @@ func _attempt() -> void:
 		picks.clear()
 		shown_done = false
 	_refresh()
-
-
-func _time(secs: float) -> String:
-	if secs >= 3600.0:
-		return "%d h %02d min" % [int(secs / 3600.0), int(fmod(secs, 3600.0) / 60.0)]
-	if secs >= 60.0:
-		return "%d min %02d s" % [int(secs / 60.0), int(fmod(secs, 60.0))]
-	return "%d s" % int(ceil(secs))
 
 
 ## The fusion tank: what is fusing and how long it still takes - or the result
@@ -218,15 +347,21 @@ func _tank() -> void:
 		tank_bar.show_percentage = false
 		tank_bar.max_value = float(j["total"])
 		vb.add_child(tank_bar)
+		var row := HBoxContainer.new()
+		vb.add_child(row)
 		tank_label = UI.label("", 14, UI.TEXT)
-		vb.add_child(tank_label)
+		tank_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(tank_label)
+		hurry_b = UI.button("", UI.SHARD, Vector2(230, 32), 14)
+		hurry_b.pressed.connect(func() -> void: Game.hurry_fusion())
+		row.add_child(hurry_b)
 		_tick()
 		return
 	shown_done = true
 	if bool(j.get("ok", false)):
 		var u = Game.get_unit(int(j.get("unit", 0)))
 		var nm := "a new creature" if u == null else "%s, a new %s," % [u["name"], Game.species_name(u)]
-		vb.add_child(UI.label("The fusion worked!  %s joined your crew." % nm, 16, UI.GREEN))
+		vb.add_child(UI.label("The fusion worked!  %s is sealed in its pod - crack it open on the ship." % nm, 16, UI.GREEN))
 		if u != null and u.get("legend", false):
 			vb.add_child(UI.label("A legend of %s: +20%% health and attack." % where, 15, UI.GOLD))
 		if u != null and not (u.get("traits", []) as Array).is_empty():
@@ -252,7 +387,7 @@ func _tank() -> void:
 
 ## A failed fusion: choose what you get back - the shards, or one of the three animals
 func _consolation(vb: VBoxContainer, j: Dictionary) -> void:
-	vb.add_child(UI.label("The fusion failed - the animals did not survive the tank. Take one thing back:", 16, UI.ORANGE))
+	vb.add_child(UI.label("The fusion failed. Take one thing back - and the next try is 15 % more likely to work:", 16, UI.ORANGE))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	vb.add_child(row)
@@ -293,11 +428,19 @@ func _tick() -> void:
 		return
 	var left := Game.genmod_left()
 	tank_bar.value = float(j["total"]) - left
-	tank_label.text = "%s left" % _time(left)
+	tank_label.text = "%s left" % Game.time_text(left)
+	if hurry_b != null and is_instance_valid(hurry_b):
+		hurry_b.text = "Finish now  ·  %d shards" % Game.hurry_price(left)
+		hurry_b.disabled = Game.shards < Game.hurry_price(left)
+
+
+var preview_node: Control = null
 
 
 func _process(_delta: float) -> void:
 	_tick()
+	if preview_node != null and is_instance_valid(preview_node):
+		preview_node.queue_redraw()
 	# the fusion just finished: show the result
 	if not Game.genmod_job.is_empty() and bool(Game.genmod_job.get("done", false)) and not shown_done:
 		_refresh()
@@ -312,53 +455,3 @@ func _release() -> void:
 	status_col = UI.CYAN
 	picks.clear()
 	_refresh()
-
-
-# ---------------------------------------------------------------- pictures of the animals
-## A small picture of the animal: the real 3D animal (as on its planet) in its own little
-## 3D scene, rendered once
-func _portrait(sid: String) -> Texture2D:
-	if portraits.has(sid):
-		return (portraits[sid] as SubViewport).get_texture()
-	var vp := SubViewport.new()
-	vp.size = Vector2i(256, 224)
-	vp.transparent_bg = true
-	vp.own_world_3d = true
-	vp.msaa_3d = Viewport.MSAA_4X
-	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	add_child(vp)
-	var env := Environment.new()
-	env.background_mode = Environment.BG_CLEAR_COLOR
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#a0a6d0")
-	env.ambient_light_energy = 0.6
-	var we := WorldEnvironment.new()
-	we.environment = env
-	vp.add_child(we)
-	var key_l := DirectionalLight3D.new()
-	key_l.light_energy = 1.3
-	key_l.rotation = Vector3(deg_to_rad(-45), deg_to_rad(-50), 0)
-	vp.add_child(key_l)
-	var a := Wildlife.new()
-	# (a picture only: the animal never runs its behaviour - that needs a planet around it)
-	a.process_mode = Node.PROCESS_MODE_DISABLED
-	a.setup(sid, null, Vector3.UP * 10.0, 7)
-	a.transform = Transform3D.IDENTITY
-	vp.add_child(a)
-	a.set_process(false)
-	a.set_physics_process(false)
-	var box := CreatureStage.bounds(a)
-	var ext := maxf(box.size.y, maxf(box.size.x, box.size.z))
-	var cam := Camera3D.new()
-	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
-	cam.size = maxf(ext * 1.25, 0.3)
-	vp.add_child(cam)
-	var look := box.get_center()
-	cam.position = look + Vector3(1.0, 0.45, 0.75).normalized() * (ext * 3.0 + 2.0)
-	cam.look_at(look, Vector3.UP)
-	portraits[sid] = vp
-	# (rendered for a moment, then the picture stays as it is)
-	get_tree().create_timer(0.5).timeout.connect(func():
-		if is_instance_valid(vp):
-			vp.render_target_update_mode = SubViewport.UPDATE_DISABLED)
-	return vp.get_texture()

@@ -1,8 +1,8 @@
 class_name BattleActors
 extends Node3D
-## The creatures of an autochess battle as real 3D models standing on the 3D battlefield (instead
-## of one small rendered picture per creature pasted over it): one world, one light, real shadows
-## on the floor, every creature animated every frame.
+## The creatures of an autochess battle on the 3D battlefield.
+## (Dec 26) The real ones again (for a day they were filmed doubles, which looked fuzzy and jerky): they
+## come out of the CrewBank, which has them ready before the battle begins.
 ##
 ## The battle screen calls place() for every creature it wants on the field this frame (board,
 ## bench, fighters) and end_frame() afterwards: creatures not shown are hidden and stop
@@ -12,9 +12,8 @@ extends Node3D
 ## Movement: the model turns smoothly towards where it goes or what it attacks (heavy creatures
 ## turn slower), and its legs step at the rate that matches its ground speed (no sliding feet).
 
-const BUILD_PER_FRAME := 2
 const KEEP_S := 8.0                    # hidden models are freed after this long
-const H_BASE := 1.25                   # height (m) of a creature of tier 0 on the board
+const H_BASE := 1.72                   # height (m) of a creature of tier 0 on the board
 const TIER_H := [1.0, 1.12, 1.25]
 
 var actors := {}                       # key -> {root, model, ring, yaw, seen, h, u, dying, die_t}
@@ -23,11 +22,12 @@ var frame := 0
 var clock := 0.0
 var ring_mesh: TorusMesh
 var ring_mats := {}
+var rate := 1.0                        # the battle runs this much faster (their blows too)
 
 
 static func key_of(u: Dictionary) -> String:
 	return "%s|%s|%s|%d|%s" % [str(u.get("id", 0)), ",".join(u["species"]), str(u.get("umbra", false)),
-		CreatureSprites.tier_of(u), ",".join(u.get("dna", []))]
+		CreatureSprites.tier_of(u), CreatureSpecies.look_key(u)]
 
 
 static func role_of(u: Dictionary) -> String:
@@ -60,9 +60,30 @@ func ready_for(u: Dictionary) -> bool:
 	return false
 
 
-func model_of(u: Dictionary) -> CreatureModel:
-	var a: Variant = actors.get(key_of(u))
-	return null if a == null else (a as Dictionary)["model"]
+func shows(u: Dictionary) -> bool:
+	return actors.has(key_of(u))
+
+
+func _ring(root: Node3D, r: float) -> MeshInstance3D:
+	var ring := MeshInstance3D.new()
+	ring.mesh = ring_mesh
+	ring.position.y = 0.06
+	ring.scale = Vector3(r, 0.15, r)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ring.sorting_offset = -30.0
+	root.add_child(ring)
+	return ring
+
+
+## The same height for every creature of a tier (a tall thin one and a long low one look equally
+## important); the Umbra overlord is bigger
+static func _height(u: Dictionary) -> float:
+	var want: float = H_BASE * float(TIER_H[CreatureSprites.tier_of(u)])
+	if u.get("boss", false):
+		want *= 1.8
+	elif str(u.get("name", "")) == "Umbra Overlord":
+		want *= 1.35
+	return want
 
 
 ## Put a creature on the field this frame. at: floor point; face: a floor point to turn to (or
@@ -81,8 +102,21 @@ func place(u: Dictionary, at: Vector3, face: Vector3, team: int, speed: float, a
 		a["yaw"] = PI * 0.5 if team == 0 else -PI * 0.5     # first time: facing the other side
 	a["seen"] = frame
 	a["last"] = clock
-	root.position = at
-	(a["ring"] as MeshInstance3D).visible = team_ring
+	# (Dec 26) nose to nose, not inside each other: the tiles are closer together than two long animals
+	var back := 0.0
+	var dir := Vector3.ZERO
+	if aim != Vector3.INF:
+		dir = Vector3(aim.x - at.x, 0.0, aim.z - at.z)
+		var far := dir.length()
+		dir = dir / maxf(far, 0.01)
+		if speed <= 0.05 and not bool(a["dying"]):
+			back = clampf(float(a["half"]) + 0.06 - far * 0.5, 0.0, 0.42)
+		a["gap"] = far + back * 2.0 - float(a["half"]) * 2.0
+	a["back"] = lerpf(float(a.get("back", 0.0)), back, minf(1.0, delta * 6.0))
+	if dir != Vector3.ZERO:
+		a["dir"] = dir
+	root.position = at - (a.get("dir", Vector3.ZERO) as Vector3) * float(a["back"])
+	(a["ring"] as MeshInstance3D).visible = team_ring and not bool(a["dying"])
 	(a["ring"] as MeshInstance3D).material_override = ring_mats[team]
 	# turning: heavy (big) creatures turn slower
 	if face != Vector3.INF:
@@ -93,6 +127,9 @@ func place(u: Dictionary, at: Vector3, face: Vector3, team: int, speed: float, a
 			var rate := 7.0 / clampf(float(a["h"]) / H_BASE, 0.8, 1.6)
 			a["yaw"] = lerp_angle(float(a["yaw"]), want, minf(1.0, delta * rate))
 	root.rotation.y = float(a["yaw"])
+	var cm := model as ChimeraModel
+	if cm != null:
+		cm.rate = maxf(rate, 1.0)
 	if bool(a["dying"]):
 		return true
 	# walking: the legs step at the speed of the ground under them
@@ -103,6 +140,8 @@ func place(u: Dictionary, at: Vector3, face: Vector3, team: int, speed: float, a
 			var sc := root.scale.x * model.scale.x
 			var stride := maxf(model.stride * sc, 0.02)
 			model.step_speed = clampf(speed * 0.6 / (2.0 * stride), 0.4, 4.5)
+			if cm != null:
+				cm.pace = speed / maxf(sc * cm.rate, 0.05)
 	elif model.state in ["walk", "run"]:
 		model.play("idle")
 	model.aim_at = aim
@@ -115,8 +154,14 @@ func act(u: Dictionary, what: String) -> void:
 	if a == null or bool((a as Dictionary)["dying"]):
 		return
 	var model: CreatureModel = (a as Dictionary)["model"]
-	if what == "hurt" and model.state == "attack":
-		return                           # an attack is played to the end
+	var cm := model as ChimeraModel
+	if what == "hurt" and model.state in ["attack", "special"]:
+		if cm != null:
+			cm.flash = 0.5               # (an attack is played to the end: it only lights up)
+		return
+	if what == "attack" and cm != null:
+		# it throws itself as far as its victim stands
+		cm.reach = clampf((float((a as Dictionary).get("gap", 0.1)) + 0.42) / maxf(model.scale.x, 0.1), 0.25, 1.4)
 	model.play(what)
 
 
@@ -150,8 +195,10 @@ func revive(u: Dictionary) -> void:
 
 
 func muzzle(u: Dictionary) -> Vector3:
-	var m := model_of(u)
-	return m.muzzle_global() if m else Vector3.ZERO
+	var a: Variant = actors.get(key_of(u))
+	if a == null:
+		return Vector3.ZERO
+	return ((a as Dictionary)["model"] as CreatureModel).muzzle_global()
 
 
 ## Height of the creature's chest above the floor (for shots aimed at it, bars above it)
@@ -171,61 +218,58 @@ func end_frame(delta: float) -> void:
 		var a: Dictionary = actors[key]
 		if bool(a["dying"]):
 			a["die_t"] = float(a["die_t"]) + delta
-			var model: CreatureModel = a["model"]
 			# after the fall: sink into the ground
 			var sink := smoothstep(1.1, 2.2, float(a["die_t"]))
-			model.position.y = -float(a["h"]) * 0.9 * sink
+			(a["model"] as CreatureModel).position.y = -float(a["h"]) * 0.9 * sink
 		if int(a["seen"]) != frame:
 			var root: Node3D = a["root"]
 			if root.visible:
 				root.visible = false
 				(a["model"] as Node).process_mode = Node.PROCESS_MODE_DISABLED
 			if clock - float(a["last"]) > KEEP_S:
+				CrewBank.give(a["model"])
 				root.queue_free()
 				actors.erase(key)
 	frame += 1
-	var built := 0
-	while not queue.is_empty() and built < BUILD_PER_FRAME:
+	# (whoever waits in the bank comes at once; new ones have to be built: one per picture)
+	var t0 := Time.get_ticks_usec()
+	while not queue.is_empty() and Time.get_ticks_usec() - t0 < 5000:
 		var q: Array = queue.pop_front()
 		_build(str(q[0]), q[1])
-		built += 1
+
+
+func _exit_tree() -> void:
+	for a: Dictionary in actors.values():
+		CrewBank.give(a["model"])
+	actors.clear()
 
 
 func _build(key: String, u: Dictionary) -> void:
 	if actors.has(key):
 		return
-	var model := CreatureForge.build(u["species"], int(u.get("id", 0)), bool(u.get("umbra", false)),
-		CreatureSprites.tier_of(u), AnimalTraits.dna_of(u), role_of(u))
+	var model := CrewBank.take(u)
 	var root := Node3D.new()
 	root.name = "Actor"
 	add_child(root)
 	root.add_child(model)
-	# the same height for every creature of a tier (a tall thin one and a long low one look
-	# equally important); the Umbra overlord is bigger
 	var box := CreatureStage.bounds(model)
-	var hgt := maxf(box.size.y, maxf(box.size.x, box.size.z) * 0.7)
-	var want: float = H_BASE * float(TIER_H[CreatureSprites.tier_of(u)])
-	if u.get("boss", false):
-		want *= 1.8
-	elif str(u.get("name", "")) == "Umbra Overlord":
-		want *= 1.35
+	var hgt := maxf(box.size.y, maxf(box.size.x * 0.7, box.size.z * 0.82))
+	var want := _height(u)
 	var s := want / maxf(hgt, 0.2)
 	model.scale = Vector3.ONE * s
 	# centre the model's footprint on its tile
 	model.position = Vector3(-box.get_center().x * s, 0.0, -box.get_center().z * s)
-	var ring := MeshInstance3D.new()
-	ring.mesh = ring_mesh
-	ring.position.y = 0.06
-	ring.scale = Vector3.ONE * clampf(maxf(box.size.x, box.size.z) * s * 0.75, 0.8, 1.35)
-	ring.scale.y = 0.15
-	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(ring)
+	var ring := _ring(root, clampf(maxf(box.size.x, box.size.z) * s * 0.75, 0.8, 1.35))
 	# shadows: only the bigger parts cast them (thin straps, rivets and gems don't need to)
-	for c in model.find_children("*", "MeshInstance3D", true, false):
-		var mi := c as MeshInstance3D
-		if mi.mesh != null and mi.get_aabb().size.length() * s < 0.45:
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if not model.has_meta("lean"):
+		model.set_meta("lean", true)
+		for c in model.find_children("*", "MeshInstance3D", true, false):
+			var mi := c as MeshInstance3D
+			if mi.mesh != null and mi.get_aabb().size.length() * s < 0.45:
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.lod_bias = 0.5
+	Chimera.outline(model, Color("#e0452e") if u.get("umbra", false) else Color("#efe6c8"))
 	root.visible = false
 	model.process_mode = Node.PROCESS_MODE_DISABLED
 	actors[key] = {"root": root, "model": model, "ring": ring, "yaw": PI * 0.5, "seen": -1, "last": clock,
-		"h": want, "u": u, "dying": false, "die_t": 0.0}
+		"h": want, "half": box.size.z * s * 0.5, "u": u, "dying": false, "die_t": 0.0}

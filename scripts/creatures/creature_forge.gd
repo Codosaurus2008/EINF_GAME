@@ -52,6 +52,14 @@ var role := ""                # "ranged" / "melee" / "" (the weapon, see Creatur
 ## The public entry: a finished, animated creature
 ## role: "ranged" / "melee" gives the creature its weapon (CreatureGear), "" only its equipment
 static func build(elements: Array, seed_value: int, is_umbra := false, tier_value := 0, dna: Array = [], role := "") -> CreatureModel:
+	if not dna.is_empty() and str(dna[0]) == "astronaut":
+		return AstronautModel.make(tier_value)
+	# (Dec 24) sculpted chimeras of the parent animals; the old way is only left for creatures
+	# whose parents have no model
+	var par := dna if not dna.is_empty() else AnimalTraits.dna_of({"species": elements, "id": seed_value})
+	var ch := Chimera.build(elements, seed_value, is_umbra, tier_value, par, role)
+	if ch != null:
+		return ch
 	var fo := CreatureForge.new()
 	for s: String in dna:
 		fo.dna_traits.append(AnimalTraits.of(s))
@@ -1706,7 +1714,7 @@ func _merge_static(root: Node3D) -> void:
 			var xf := mi.transform
 			var nb := xf.basis.inverse().transposed()
 			for si in mi.mesh.get_surface_count():
-				var arr := mi.mesh.surface_get_arrays(si)
+				var arr := Geo.arrays(mi.mesh, si)
 				var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 				var nn: Variant = arr[Mesh.ARRAY_NORMAL]
 				var uu: Variant = arr[Mesh.ARRAY_TEX_UV]

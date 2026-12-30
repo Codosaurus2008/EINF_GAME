@@ -117,7 +117,7 @@ func _bug_mesh() -> ArrayMesh:
 	st.append_from(body, 0, Transform3D(Basis.from_scale(Vector3(0.18, 0.14, 0.16)), Vector3(0, 0.14, -0.55)))
 	var am := st.commit()
 	# white vertex colour, so the instance colour shows
-	var arr := am.surface_get_arrays(0)
+	var arr := Geo.arrays(am, 0)
 	var cols := PackedColorArray()
 	cols.resize((arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size())
 	cols.fill(Color.WHITE)
@@ -152,6 +152,10 @@ func _process(delta: float) -> void:
 	Prof.add("ambient_life", _pt)
 
 
+## (Dec 23) beetles and motes move every other frame, half of them each time
+var _turn := 0
+
+
 func _update_frame(delta: float) -> void:
 	if world == null:
 		return
@@ -168,9 +172,10 @@ func _update_frame(delta: float) -> void:
 	var foot := world.player_pos()
 	if foot.length() < 1.0 or foot.length() > world.radius * 3.0 or foot.distance_to(cam) > 40.0:
 		foot = _ground(up)
+	_turn += 1
 	_flyers(delta, foot)
-	_crawlers(delta, foot)
-	_motes(delta, cam)
+	_crawlers(delta * 2.0, foot)
+	_motes(delta * 2.0, cam)
 
 
 func _flyers(delta: float, foot: Vector3) -> void:
@@ -216,9 +221,10 @@ func _flyers(delta: float, foot: Vector3) -> void:
 				away = (p - foot).normalized() * 2.0 + gup * 1.5
 			vel = vel.lerp((to.normalized() * 0.9 + wob + away), clampf(delta * 3.0, 0.0, 1.0))
 			p += vel * delta
-			var gr := world.radius + world.terrain.height(gup)
-			if p.length() < gr + 0.02:
-				p = gup * (gr + 0.02)
+			if (i + _turn) % 4 == 0:              # (Dec 26: the ground under it is looked up now and then)
+				var gr := world.radius + world.terrain.height(gup)
+				if p.length() < gr + 0.02:
+					p = gup * (gr + 0.02)
 			flap = absf(cos(t * 26.0 + float(f[3])))
 		f[0] = p
 		f[1] = vel
@@ -233,9 +239,16 @@ func _flyers(delta: float, foot: Vector3) -> void:
 
 
 func _crawlers(delta: float, foot: Vector3) -> void:
-	for i in crawlers.size():
+	for i in range(_turn % 2, crawlers.size(), 2):
 		var c: Array = crawlers[i]
 		var d: Vector3 = c[0]
+		# (Dec 26) one that rests stays as it is, until you come close
+		if c.size() > 6 and float(c[2]) > delta and bool(c[5]):
+			var lp: Vector3 = c[6]
+			var ld := lp.distance_to(foot)
+			if ld > 0.45 and ld < BUBBLE * 1.2:
+				c[2] = float(c[2]) - delta
+				continue
 		if not bool(c[5]) or _ground(d).distance_to(foot) > BUBBLE * 1.2:
 			for k in 6:
 				d = _near_dir(foot, BUBBLE * 0.9)
@@ -287,15 +300,19 @@ func _crawlers(delta: float, foot: Vector3) -> void:
 		var bob := 0.0 if pause > 0.0 else absf(sin(t * 30.0 + i)) * 0.003
 		mm_crawl.set_instance_transform(i, Transform3D(b.scaled_local(Vector3.ONE * s), g + d * bob))
 		mm_crawl.set_instance_color(i, c[3])
+		if c.size() < 7:
+			c.append(g)
+		c[6] = g
 
 
 func _motes(delta: float, cam: Vector3) -> void:
 	var col: Color = kit[5]
 	var rise := float(kit[7])
 	var glow := bool(kit[6])
-	for i in motes.size():
+	for i in range(_turn % 2, motes.size(), 2):
 		var m: Array = motes[i]
 		var p: Vector3 = m[0]
+		var was := bool(m[2]) and p.distance_to(cam) <= BUBBLE
 		if not bool(m[2]) or p.distance_to(cam) > BUBBLE:
 			var d := _near_dir(cam, BUBBLE * 0.95)
 			p = _ground(d) + d * rng.randf_range(0.05, 2.5)
@@ -305,7 +322,11 @@ func _motes(delta: float, cam: Vector3) -> void:
 		var wind := Vector3(sin(t * 0.3), 0.0, cos(t * 0.23)) * 0.25
 		var drift: Vector3 = m[1]
 		p += (drift + wind + gup * rise + Vector3(sin(t * 1.3 + i), sin(t * 1.7 + i * 0.7), cos(t * 1.1 + i)) * 0.05) * delta
-		var gr := world.radius + world.terrain.height(gup)
+		if m.size() < 4:
+			m.append(0.0)
+		if not was or (_turn + i) % 16 < 2:
+			m[3] = world.radius + world.terrain.height(gup)      # (it drifts slowly: the ground under it changes little)
+		var gr := float(m[3])
 		if p.length() < gr + 0.01:
 			m[2] = false
 		if p.length() > gr + 4.0:

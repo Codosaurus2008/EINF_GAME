@@ -17,15 +17,18 @@ extends Node3D
 ## the current and darkens wet ground;
 ## depth_at() / flow_at() tell the explorer, the animals and the capsule.
 ## The grid only works while there is water on the land or a tsunami is coming; otherwise it
-## sleeps (costs nothing). Its work is split over several frames (a time budget per frame).
+## sleeps (costs nothing).
+## (Dec 23) Each step runs as a task on another processor core (it took 6-8 ms of every frame
+## while a tsunami was on the land). While a task runs it owns w, qx, qy, kk, damp, out and _ext;
+## everybody else reads the last finished step (pw, pqx, pqy). b and sea only change between steps.
 
 const N := 64                    # (256 m square: a whole low island fits in it)
 const CELL := 4.0
 const SIZE := N * CELL
 const G := 9.8
-const BUDGET_US := 2600
+const BUDGET_US := 2600         # for reading the ground of a new grid position
 const BAKE_CALM_US := 900       # moving the grid along while all is calm
-const BUDGET_BUSY_US := 5200     # while water is moving over the land
+const STEP_PAUSE := 0.045        # a step at most every 45 ms (the shaders blend from one to the next)
 const MAX_DT := 0.3
 const SOAK := 0.008             # m/s of standing water soaking into the ground (puddles left behind go in ~1-2 min)
 const DRY_TIME := 60.0          # wet ground dries in about a minute after the water has gone
@@ -50,6 +53,14 @@ var kk := PackedFloat32Array()  # outflow limiter of each cell (never more water
 var sea := PackedByteArray()    # 1 = open sea cell
 var damp := PackedFloat32Array()  # wet ground after the water has gone (1 .. 0)
 var out := PackedFloat32Array() # texture data: RGBA float per cell
+var pw := PackedFloat32Array()   # the last finished step, for depth_at / flow_at
+var pqx := PackedFloat32Array()
+var pqy := PackedFloat32Array()
+var _task := -1                  # the step running on another core (-1: none)
+var _bytes := PackedByteArray()
+var _tsu: Array = []             # the tsunamis when the step began
+var _wr := 0.0
+var _digs: Array = []            # craters waiting for the step to end: [place, reach]
 var img: Image
 var tex: ImageTexture
 var tex_prev: ImageTexture        # the step before: the shaders blend from it to tex over a step
@@ -68,9 +79,6 @@ var n_t1 := Vector3.RIGHT
 var n_t2 := Vector3.FORWARD
 var ready_k := false
 
-# the step (spread over frames): 1 flow, 2 limiter, 3 scale flows, 4 water, 5 picture
-var phase := 0
-var row := 0
 var dt := 0.1
 var since := 0.0
 var land_water := 0.0           # water on the land (m^3)
@@ -95,6 +103,9 @@ func setup(w0: SphereWorld) -> void:
 	damp.resize(nn)
 	sea.resize(nn)
 	out.resize(nn * 4)
+	pw = w.duplicate()             # (a copy: packed arrays are shared, not copied, by "=")
+	pqx = qx.duplicate()
+	pqy = qy.duplicate()
 	img = Image.create(N, N, false, Image.FORMAT_RGBAF)
 	img.fill(Color(0, -2.0, 0, 0))
 	tex = ImageTexture.create_from_image(img)
@@ -123,8 +134,7 @@ func _build_mesh() -> void:
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	mat = ShaderMaterial.new()
-	mat.shader = Shader.new()
-	mat.shader.code = FLOOD_SHADER
+	mat.shader = ShaderStore.of(FLOOD_SHADER)
 	var look := world.water_look()
 	mat.set_shader_parameter("sea_col", look[0])
 	mat.set_shader_parameter("deep_col", look[1])
@@ -161,13 +171,13 @@ func depth_at(p: Vector3) -> float:
 	var fu := f.x - i
 	var fv := f.y - j
 	var a := j * N + i
-	var d00 := 0.0 if sea[a] == 1 else w[a]
-	var d10 := 0.0 if sea[a + 1] == 1 else w[a + 1]
-	var d01 := 0.0 if sea[a + N] == 1 else w[a + N]
-	var d11 := 0.0 if sea[a + N + 1] == 1 else w[a + N + 1]
+	var d00 := 0.0 if sea[a] == 1 else pw[a]
+	var d10 := 0.0 if sea[a + 1] == 1 else pw[a + 1]
+	var d01 := 0.0 if sea[a + N] == 1 else pw[a + N]
+	var d11 := 0.0 if sea[a + N + 1] == 1 else pw[a + N + 1]
 	var dep := lerpf(lerpf(d00, d10, fu), lerpf(d01, d11, fu), fv)
 	# (the ground under p may be higher or lower than the cell's average)
-	var surf := lerpf(lerpf(b[a] + w[a], b[a + 1] + w[a + 1], fu), lerpf(b[a + N] + w[a + N], b[a + N + 1] + w[a + N + 1], fu), fv)
+	var surf := lerpf(lerpf(b[a] + pw[a], b[a + 1] + pw[a + 1], fu), lerpf(b[a + N] + pw[a + N], b[a + N + 1] + pw[a + N + 1], fu), fv)
 	if dep <= 0.003:
 		return 0.0
 	return maxf(0.0, minf(surf - world.terrain.height(p.normalized()), dep * 1.6))
@@ -183,10 +193,10 @@ func flow_at(p: Vector3) -> Vector3:
 	if f.x < 0.0 or f.y < 0.0 or f.x > N - 1 or f.y > N - 1:
 		return Vector3.ZERO
 	var a := j * N + i
-	if w[a] < 0.02:
+	if pw[a] < 0.02:
 		return Vector3.ZERO
-	var u := 0.5 * (qx[a - 1] + qx[a]) / maxf(w[a], 0.08)
-	var v := 0.5 * (qy[a - N] + qy[a]) / maxf(w[a], 0.08)
+	var u := 0.5 * (pqx[a - 1] + pqx[a]) / maxf(pw[a], 0.08)
+	var v := 0.5 * (pqy[a - N] + pqy[a]) / maxf(pw[a], 0.08)
 	var vec := t1 * clampf(u, -9.0, 9.0) + t2 * clampf(v, -9.0, 9.0)
 	var up := p.normalized()
 	return vec - up * vec.dot(up)
@@ -204,9 +214,23 @@ func _process(delta: float) -> void:
 	Prof.add("flood", _pt)
 
 
+func _exit_tree() -> void:
+	if _task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+
+
 func _update_frame(delta: float) -> void:
 	if world == null or world.water == null:
 		return
+	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+		_publish()
+	if _task < 0 and not _digs.is_empty():
+		for dg: Array in _digs:
+			_dig(dg[0], dg[1])
+		_digs.clear()
 	var view := world.player_pos()
 	if view.length() < 1.0:
 		return
@@ -244,7 +268,9 @@ func _update_frame(delta: float) -> void:
 	if mesh_mi.visible:
 		var dark := float(world.weather.dark) if world.weather else 0.0
 		mat.set_shader_parameter("light", clampf(world.daylight, 0.07, 1.0) * (1.0 - dark * 0.55))
-	_work(Time.get_ticks_usec(), BUDGET_BUSY_US if land_water > 0.02 or world.water.tsunami_count() > 0 else BUDGET_US)
+	if _task < 0 and since >= STEP_PAUSE:
+		_begin_step()
+		_task = WorkerThreadPool.add_task(_step, false, "flood step")
 
 
 func _start_bake(vp: Vector3) -> void:
@@ -274,7 +300,7 @@ func _bake(t0: int) -> void:
 		nb[bake_i] = h
 		nsea[bake_i] = 1 if world.terrain.is_sea(d, h) else 0
 		bake_i += 1
-	if bake_i < N * N:
+	if bake_i < N * N or _task >= 0:
 		return
 	# the water already on the land moves over to the new grid (nearest cell)
 	var nw := PackedFloat32Array()
@@ -309,7 +335,9 @@ func _bake(t0: int) -> void:
 			w[k] = maxf(0.0, world.water_level - b[k])
 	bake_i = -1
 	ready_k = true
-	phase = 0
+	pw = w.duplicate()             # (a copy: packed arrays are shared, not copied, by "=")
+	pqx = qx.duplicate()
+	pqy = qy.duplicate()
 	mat.set_shader_parameter("c", centre)
 	mat.set_shader_parameter("t1", t1)
 	mat.set_shader_parameter("t2", t2)
@@ -317,6 +345,13 @@ func _bake(t0: int) -> void:
 
 ## Re-reads the ground of the cells around a new crater (craters change the ground)
 func ground_changed(p: Vector3, reach: float) -> void:
+	if _task >= 0:
+		_digs.append([p, reach])
+	else:
+		_dig(p, reach)
+
+
+func _dig(p: Vector3, reach: float) -> void:
 	if not ready_k:
 		return
 	var f := _cell_f(p)
@@ -334,76 +369,73 @@ func ground_changed(p: Vector3, reach: float) -> void:
 
 
 # ================================================================== one step of the water
-func _work(t0: int, budget: int) -> void:
-	while Time.get_ticks_usec() - t0 < budget:
-		match phase:
-			0:
-				# (a slow frame rate: the water catches up with bigger steps, as big as stays
-				# stable - a wave crosses at most half a cell per step - and keeps the rest
-				# of the time for the next steps, up to 2 s behind)
-				var c := sqrt(G * maxf(max_depth, 0.5))
-				dt = clampf(minf(since, minf(MAX_DT, 0.5 * CELL / c)), 0.02, MAX_DT)
-				since = minf(since - dt, 2.0) if since > dt else 0.0
-				phase = 1
-				row = 0
-				var now_ms := Time.get_ticks_msec()
-				step_real = clampf((now_ms - _last_step_ms) / 1000.0, 0.0, 2.0) if _last_step_ms > 0 else dt
-				_last_step_ms = now_ms
-				_sh = 0.0
-			1:
-				_flux_row(row)
-				row += 1
-				if row >= N:
-					phase = 2
-					row = 0
-			2:
-				_limit_row(row)
-				row += 1
-				if row >= N:
-					phase = 3
-					row = 0
-			3:
-				_scale_row(row)
-				row += 1
-				if row >= N:
-					phase = 4
-					row = 0
-					_lw = 0.0
-					_md = 0.0
-					damp_left = false
-			4:
-				_water_row(row)
-				row += 1
-				if row >= N:
-					phase = 5
-					row = 0
-					land_water = _lw
-					max_depth = _md
-					sea_high = _sh
-			5:
-				for jj in N:
-					_ext_row(jj)
-				for jj in N:
-					_out_row(jj)
-				# (Dec 16) the last step becomes "prev" and the shaders blend over to the new one
-				# during the next step: the water moves on continuously, not in jumps. When the grid
-				# has moved, both are the new step.
-				var moved := centre != _prev_centre
-				_prev_centre = centre
-				if not moved:
-					tex_prev.update(img)
-				img.set_data(N, N, false, Image.FORMAT_RGBAF, out.to_byte_array())
-				tex.update(img)
-				if moved:
-					tex_prev.update(img)
-				var show := land_water > 0.02 or damp_left
-				mesh_mi.visible = false     # (the sea itself draws the flood: WaterSurface flood_w)
-				ExploreShaders.set_flood(tex, centre, t1, t2, SIZE, 1.0 if show else 0.0, world.radius, tex_prev)
-				_blend_len = clampf(lerpf(_blend_len, maxf(step_real, 0.016), 0.5), 0.016, 0.6)
-				_blend_t = 0.0
-				steps += 1
-				phase = 0
-				return
+## What the step needs from the game, noted down before it starts on its own core
+func _begin_step() -> void:
+	# (a slow frame rate: the water catches up with bigger steps, as big as stays stable - a wave
+	# crosses at most half a cell per step - and keeps the rest of the time for the next steps,
+	# up to 2 s behind)
+	var c := sqrt(G * maxf(max_depth, 0.5))
+	dt = clampf(minf(since, minf(MAX_DT, 0.5 * CELL / c)), 0.02, MAX_DT)
+	since = minf(since - dt, 2.0) if since > dt else 0.0
+	var now_ms := Time.get_ticks_msec()
+	step_real = clampf((now_ms - _last_step_ms) / 1000.0, 0.0, 2.0) if _last_step_ms > 0 else dt
+	_last_step_ms = now_ms
+	_calm = calm_t
+	_tsu = world.water.tsunami_state()
+	_wr = world.water_radius()
+	_level = world.water_level
+var _calm := 0.0
+var _level := 0.0
+var _damp_left := false
+
+
+## One whole step (runs on another core: nothing here may touch the scene)
+func _step() -> void:
+	_sh = 0.0
+	_lw = 0.0
+	_md = 0.0
+	_damp_left = false
+	for j in N:
+		_flux_row(j)
+	for j in N:
+		_limit_row(j)
+	for j in N:
+		_scale_row(j)
+	for j in N:
+		_water_row(j)
+	for j in N:
+		_ext_row(j)
+	for j in N:
+		_out_row(j)
+	_bytes = out.to_byte_array()
+
+
+## The finished step becomes what the game sees
+func _publish() -> void:
+	land_water = _lw
+	max_depth = _md
+	sea_high = _sh
+	damp_left = _damp_left
+	pw = w.duplicate()             # (a copy: packed arrays are shared, not copied, by "=")
+	pqx = qx.duplicate()
+	pqy = qy.duplicate()
+	# (Dec 16) the last step becomes "prev" and the shaders blend over to the new one
+	# during the next step: the water moves on continuously, not in jumps. When the grid
+	# has moved, both are the new step.
+	var moved := centre != _prev_centre
+	_prev_centre = centre
+	if not moved:
+		tex_prev.update(img)
+	img.set_data(N, N, false, Image.FORMAT_RGBAF, _bytes)
+	tex.update(img)
+	if moved:
+		tex_prev.update(img)
+	var show := land_water > 0.02 or damp_left
+	mesh_mi.visible = false     # (the sea itself draws the flood: WaterSurface flood_w)
+	ExploreShaders.set_flood(tex, centre, t1, t2, SIZE, 1.0 if show else 0.0, world.radius, tex_prev)
+	_blend_len = clampf(lerpf(_blend_len, maxf(step_real, 0.016), 0.5), 0.016, 0.6)
+	_blend_t = 0.0
+	steps += 1
 
 
 ## Flow through the faces of row j: driven by the difference of the water SURFACES, only as
@@ -462,15 +494,15 @@ func _scale_row(j: int) -> void:
 
 ## The water of row j after this step; sea cells follow the sea level (with the tsunami)
 func _water_row(j: int) -> void:
-	var tsu := world.water.tsunami_count() > 0
+	var tsu := not _tsu.is_empty()
 	for i in N:
 		var a := j * N + i
 		if sea[a] == 1:
-			var s := world.water_level + surge
+			var s := _level + surge
 			if tsu:
-				s += world.water.tsunami_height(_cell_dir(centre, t1, t2, i, j) * world.water_radius(), world.water_level - b[a])
+				s += WaterSurface.tsunami_height_in(_tsu, _cell_dir(centre, t1, t2, i, j), _wr, _level - b[a])
 			w[a] = maxf(0.0, s - b[a])
-			_sh = maxf(_sh, s - world.water_level)
+			_sh = maxf(_sh, s - _level)
 			continue
 		var net := 0.0
 		if i > 0:
@@ -484,17 +516,17 @@ func _water_row(j: int) -> void:
 		var nw := maxf(0.0, w[a] + dt * net / CELL)
 		if nw > 0.0:
 			nw = maxf(0.0, nw - dt * SOAK)
-			if calm_t > 0.0:
+			if _calm > 0.0:
 				# the wave has passed: what has not run back into the sea soaks away quickly
 				# (counted in real time), and after DRAIN_END s nothing is left at all
-				nw = 0.0 if calm_t > DRAIN_END else maxf(0.0, nw * exp(-step_real / DRAIN_TAU) - step_real * 0.004)
+				nw = 0.0 if _calm > DRAIN_END else maxf(0.0, nw * exp(-step_real / DRAIN_TAU) - step_real * 0.004)
 		w[a] = nw
 		if nw > 0.01:
 			damp[a] = 1.0
 		elif damp[a] > 0.0:
 			damp[a] = maxf(0.0, damp[a] - maxf(dt, step_real) / DRY_TIME)
 		if damp[a] > 0.0:
-			damp_left = true
+			_damp_left = true
 		_lw += nw * CELL * CELL
 		_md = maxf(_md, nw)
 
@@ -560,7 +592,7 @@ func _out_row(j: int) -> void:
 						continue
 					if _ext[jj * N + ii] > -INF:
 						e2 = maxf(e2, _ext[jj * N + ii])
-			out[o] = minf(e2, b[a] - 0.05) if e2 > -INF and sea[a] == 0 else minf(b[a], world.water_level) - 3.0
+			out[o] = minf(e2, b[a] - 0.05) if e2 > -INF and sea[a] == 0 else minf(b[a], _level) - 3.0
 			out[o + 1] = -2.0 - damp[a]
 		out[o + 2] = 0.0
 		out[o + 3] = 0.0

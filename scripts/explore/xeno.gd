@@ -68,6 +68,7 @@ static func _p(parent: Node3D, mesh: Mesh, m: Material, pos: Vector3, scl: Vecto
 
 ## Glowing markings shine brighter at night (night 0..1)
 static func set_night(night: float) -> void:
+	Fauna.set_night(night)
 	for key: String in _glow_base:
 		var m := _mats.get(key) as ShaderMaterial
 		if m:

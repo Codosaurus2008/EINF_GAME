@@ -127,30 +127,15 @@ static func of(species_id: String) -> Dictionary:
 	return t
 
 
-## How well a species takes to genmod fusion (0.15 .. 0.85): calm, gentle animals fuse easily,
-## hunters and giants resist, rare animals carry strong genes. A species can also set "fuse".
+## How well a species takes to the fusion (0.25 .. 0.92). (Dec 25) What is easy to have is worth
+## little: the harder an animal is to find and to catch, the better it fuses (Nature.rank).
 static func fusibility(species_id: String) -> float:
-	var sp := Biomes.species(species_id)
-	if sp.has("fuse"):
-		return float(sp["fuse"])
-	var f := 0.5
-	if bool(sp.get("lazy", false)):
-		f += 0.18
-	if bool(sp.get("curious", false)):
-		f += 0.07
-	if bool(sp.get("predator", false)):
-		f -= 0.22
-	if bool(sp.get("rare", false)):
-		f += 0.15
-	var size := float(sp.get("size", 1.0))
-	if size >= 3.0:
-		f -= 0.12
-	elif size <= 0.8:
-		f += 0.06
-	if str(sp.get("plan", "")) == "xeno":
-		# alien genes: some fuse well, some hardly at all (fixed per species)
-		f = 0.25 + float(posmod(hash(species_id), 1000)) / 1000.0 * 0.45
-	return clampf(f, 0.15, 0.85)
+	return 0.25 + 0.67 * pow(Nature.rank(species_id), 1.15)
+
+
+static func fuse_word(species_id: String) -> String:
+	var f := fusibility(species_id)
+	return "Excellent" if f >= 0.78 else ("Good" if f >= 0.58 else ("Fair" if f >= 0.42 else "Poor"))
 
 
 ## Animals that live on a planet (for the default DNA of creatures that were not genmodded)
@@ -167,6 +152,10 @@ static func animals_of(planet_id: String) -> Array:
 ## joined, hybrids) animals picked from its elements' planets by its id - so every creature
 ## shows animal traits of every element it has
 static func dna_of(u: Dictionary) -> Array:
+	return CreatureSpecies.dna(u)        # (Dec 24: one species per planet; hybrids inherit)
+
+
+static func genes_of(u: Dictionary) -> Array:
 	var dna: Array = u.get("dna", [])
 	if not dna.is_empty():
 		return dna
@@ -177,9 +166,17 @@ static func dna_of(u: Dictionary) -> Array:
 	rng.seed = int(u.get("id", 0)) * 7717 + 13
 	for e: String in els:
 		var pool := animals_of(e)
+		# (Dec 24: the first parent gives the body - best one that stands on legs)
+		var legged: Array = []
+		for id: String in pool:
+			if str(of(id)["plan"]) in ["quad", "bulky", "tall", "hopper"]:
+				legged.append(id)
 		for i in per:
 			if pool.is_empty():
 				break
+			if i == 0 and out.is_empty() and not legged.is_empty():
+				out.append(legged[rng.randi() % legged.size()])
+				continue
 			out.append(pool[rng.randi() % pool.size()])
 	return out
 

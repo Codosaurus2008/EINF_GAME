@@ -53,7 +53,7 @@ static func make_stars(count: int, size: Vector2, seed_value: int) -> Array:
 static func draw_space(ci: CanvasItem, size: Vector2, stars: Array, t: float) -> void:
 	ci.draw_rect(Rect2(Vector2.ZERO, size), UI.BG)
 	# nebula clouds
-	var neb := [[Vector2(0.15, 0.7), 260.0, Color("#3b1f6e")], [Vector2(0.85, 0.3), 300.0, Color("#123a6b")], [Vector2(0.55, 0.9), 220.0, Color("#4a1747")]]
+	var neb := [[Vector2(0.15, 0.7), 260.0, Color("#33302b")], [Vector2(0.85, 0.3), 300.0, Color("#37332e")], [Vector2(0.55, 0.9), 220.0, Color("#4a1747")]]
 	for nb in neb:
 		var p: Vector2 = nb[0] * size
 		for i in 8:
@@ -208,27 +208,28 @@ static func next_style() -> String:
 
 
 ## Draws one character. team: 0 = player, 1 = enemy. pose: idle / walk / attack / hurt
-static func draw_unit(ci: CanvasItem, u: Dictionary, c: Vector2, r: float, team: int, t: float, facing := 1.0, pose := "") -> void:
+static func draw_unit(ci: CanvasItem, u: Dictionary, c: Vector2, r: float, team: int, t: float, facing := 1.0, pose := "", badge := true, coming := false) -> void:
+	# (coming: its real body will stand here in a moment - no picture of it, only a ring of light)
 	# shadow + team ring
 	ci.draw_set_transform(c + Vector2(0, r * 0.95), 0.0, Vector2(1.0, 0.3))
 	ci.draw_circle(Vector2.ZERO, r * 0.9, Color(0, 0, 0, 0.35))
 	ci.draw_arc(Vector2.ZERO, r * 1.05, 0, TAU, 32, UI.CYAN if team == 0 else UI.RED, 3.0, true)
 	ci.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	if style == "3d" and CreatureSprites.draw(ci, u, c, r, facing, pose):
-		_crown_and_badge(ci, u, c, r)
+	if style == "3d" and not coming and CreatureSprites.draw(ci, u, c, r, facing, pose):
+		if badge:
+			_crown_and_badge(ci, u, c, r)
 		return
 	# 2D drawing - also for the moment until a creature's 3D picture is ready (never the old
 	# round "sphere" creatures)
-	CreatureArt2D.draw(ci, u, c, r, t, facing, pose)
-	_crown_and_badge(ci, u, c, r)
+	# (Dec 24) until the picture is ready: a turning ring of light, no old drawing
+	for q in 3:
+		var a := t * 4.0 + q * TAU / 3.0
+		ci.draw_arc(c, r * 0.6, a, a + 1.2, 12, Color(1, 1, 1, 0.35), 2.0, true)
+	if badge:
+		_crown_and_badge(ci, u, c, r)
 
 
 static func _crown_and_badge(ci: CanvasItem, u: Dictionary, c: Vector2, r: float) -> void:
-	if u.get("hero", false):
-		var top := c + Vector2(0, -r * 1.55)
-		var crown := PackedVector2Array([top + Vector2(-r * 0.35, r * 0.2), top + Vector2(-r * 0.25, -r * 0.12), top + Vector2(-r * 0.08, r * 0.08),
-			top + Vector2(0, -r * 0.2), top + Vector2(r * 0.08, r * 0.08), top + Vector2(r * 0.25, -r * 0.12), top + Vector2(r * 0.35, r * 0.2)])
-		ci.draw_colored_polygon(crown, UI.GOLD)
 	draw_level_badge(ci, c, r, int(u.get("lvl", 1)))
 
 
@@ -266,11 +267,11 @@ static func _draw_tool(ci: CanvasItem, id: String, p: Vector2, r: float, f: floa
 ## Bold orange level at the bottom right of a character ("Lv3")
 static func draw_level_badge(ci: CanvasItem, c: Vector2, r: float, lvl: int) -> void:
 	var font := UI.bold_font()
-	var fsize := int(clampf(r * 0.8, 15.0, 28.0))
+	var fsize := int(clampf(r * 0.52, 11.0, 20.0))
 	var txt := "Lv%d" % lvl
 	var w := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x + 14.0
-	var h := fsize + 8.0
-	var pos := c + Vector2(r * 0.85 - w / 2.0, r * 0.85 - h / 2.0)
+	var h := fsize + 6.0
+	var pos := c + Vector2(r * 1.1 - w / 2.0, r * 1.05 - h / 2.0)
 	var box := Rect2(pos, Vector2(w, h))
 	var glow := StyleBoxFlat.new()
 	glow.bg_color = Color(UI.ORANGE, 0.35)
@@ -279,7 +280,7 @@ static func draw_level_badge(ci: CanvasItem, c: Vector2, r: float, lvl: int) -> 
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = UI.ORANGE
 	sb.border_color = Color("#2a1203")
-	sb.set_border_width_all(3)
+	sb.set_border_width_all(2)
 	sb.set_corner_radius_all(int(h / 2.0))
 	ci.draw_style_box(sb, box)
 	var base := Vector2(pos.x, pos.y + h * 0.5 + fsize * 0.36)
@@ -290,21 +291,23 @@ static func draw_level_badge(ci: CanvasItem, c: Vector2, r: float, lvl: int) -> 
 # ================================================================== strength symbols
 ## Colour of each strength symbol
 const SYMBOL_COLORS := {
-	"grit": "#c9a27e", "scavenge": "#9ad86b", "improvise": "#ffd34d",
-	"frost_armor": "#9fdcff", "chill": "#d8f4ff", "endurance": "#ff6b81",
-	"regrowth": "#6bdc7a", "poison": "#a6ff4d", "spore_burst": "#7dffcf",
-	"flow": "#7ff5ff", "tidal_wave": "#3fa9ff", "healing_waters": "#5fd2ff",
-	"thorns": "#3fae5a", "ambush": "#e0e4ff", "rooting": "#b07a4a",
-	"steel_plating": "#aeb6c4", "heavy_shot": "#ff8a3d", "forge_master": "#ffb347",
-	"chain_lightning": "#fff36b", "overcharge": "#ffd23f", "energy_shield": "#b58cff",
-	"blink": "#ffffff", "radiance": "#ff9a2e", "sunbeam": "#ffe27a",
+	"grit": "#be9e80", "scavenge": "#abc281", "improvise": "#eeca6f",
+	"frost_armor": "#accfe9", "chill": "#daeaf2", "endurance": "#ed6f74",
+	"regrowth": "#87c382", "poison": "#c0df75", "spore_burst": "#9ae6cd",
+	"flow": "#9edeec", "tidal_wave": "#5c9bd5", "healing_waters": "#7dbfe2",
+	"thorns": "#599a5c", "ambush": "#dadfee", "rooting": "#a47850",
+	"steel_plating": "#abb1b9", "heavy_shot": "#ec8a43", "forge_master": "#ecaf5b",
+	"chain_lightning": "#f4e591", "overcharge": "#eec965", "energy_shield": "#a394d9",
+	"blink": "#f7f7f7", "radiance": "#ea9841", "sunbeam": "#f1d992",
 }
 
 
 ## Draws the symbol of a strength in a small round badge (r = radius)
 static func draw_strength_icon(ci: CanvasItem, id: String, c: Vector2, r: float) -> void:
+	if Icons.draw(ci, "s_" + id, c, r * 1.06):
+		return
 	var col := Color(SYMBOL_COLORS.get(id, "#ffffff"))
-	ci.draw_circle(c, r, Color(0.06, 0.07, 0.16, 0.95))
+	ci.draw_circle(c, r, Color(0.082, 0.077, 0.069, 0.95))
 	ci.draw_arc(c, r, 0, TAU, 24, col, maxf(1.5, r * 0.12), true)
 	var k := r * 0.62
 	var w := maxf(1.5, r * 0.16)
@@ -324,7 +327,7 @@ static func draw_strength_icon(ci: CanvasItem, id: String, c: Vector2, r: float)
 				var a := TAU * i / 8.0
 				ci.draw_line(c + Vector2(cos(a), sin(a)) * k * 0.5, c + Vector2(cos(a), sin(a)) * k, col, w * 1.6, true)
 			ci.draw_circle(c, k * 0.62, col)
-			ci.draw_circle(c, k * 0.25, Color(0.06, 0.07, 0.16))
+			ci.draw_circle(c, k * 0.25, Color(0.082, 0.077, 0.069))
 		"chill":                   # snowflake
 			for i in 3:
 				var a := PI * i / 3.0
@@ -352,7 +355,7 @@ static func draw_strength_icon(ci: CanvasItem, id: String, c: Vector2, r: float)
 				ci.draw_line(c + Vector2(-k * 0.3, k * 0.25), c + Vector2(k * 0.3, k * 0.25), Color.WHITE, w * 0.8, true)
 				ci.draw_line(c + Vector2(0, -k * 0.05), c + Vector2(0, k * 0.55), Color.WHITE, w * 0.8, true)
 			else:
-				ci.draw_circle(c + Vector2(0, k * 0.3), k * 0.2, Color(0.06, 0.07, 0.16))
+				ci.draw_circle(c + Vector2(0, k * 0.3), k * 0.2, Color(0.082, 0.077, 0.069))
 		"spore_burst", "radiance":    # burst / sun
 			for i in 10:
 				var a := TAU * i / 10.0
@@ -381,7 +384,7 @@ static func draw_strength_icon(ci: CanvasItem, id: String, c: Vector2, r: float)
 				var a := PI * i / 12.0
 				pts.append(c + Vector2(cos(a) * k, sin(a) * k * 0.55))
 			ci.draw_colored_polygon(pts, col)
-			ci.draw_circle(c, k * 0.35, Color(0.06, 0.07, 0.16))
+			ci.draw_circle(c, k * 0.35, Color(0.082, 0.077, 0.069))
 		"rooting":                 # roots
 			ci.draw_line(c + Vector2(0, -k), c + Vector2(0, k * 0.3), col, w * 1.3, true)
 			for s in [-1.0, 1.0]:
@@ -390,7 +393,7 @@ static func draw_strength_icon(ci: CanvasItem, id: String, c: Vector2, r: float)
 		"steel_plating":           # metal plate with rivets
 			ci.draw_rect(Rect2(c - Vector2(k, k * 0.75), Vector2(k * 2, k * 1.5)), col)
 			for p in [Vector2(-0.7, -0.5), Vector2(0.7, -0.5), Vector2(-0.7, 0.5), Vector2(0.7, 0.5)]:
-				ci.draw_circle(c + p * k, k * 0.13, Color(0.06, 0.07, 0.16))
+				ci.draw_circle(c + p * k, k * 0.13, Color(0.082, 0.077, 0.069))
 		"heavy_shot":              # cannonball with speed lines
 			ci.draw_circle(c + Vector2(k * 0.3, 0), k * 0.55, col)
 			for j in 3:
@@ -431,6 +434,10 @@ static func _heart(ci: CanvasItem, c: Vector2, k: float, col: Color) -> void:
 
 ## Small icons for buttons: "heart" (breeding), "lock" (shop locked), "unlock" (shop not locked)
 static func draw_icon(ci: CanvasItem, kind: String, c: Vector2, r: float, col: Color, t := 0.0) -> void:
+	if kind == "egg":
+		glow(ci, c, r * 1.7, Color(1.0, 0.5, 0.8, 0.28 + 0.22 * sin(t * 4.0)), 0.45)
+	if Icons.draw(ci, kind, c, r * 1.18):
+		return
 	match kind:
 		"egg":   # glowing egg in a small bio-chamber ring
 			var pulse := 0.5 + 0.5 * sin(t * 4.0)
@@ -449,15 +456,15 @@ static func draw_icon(ci: CanvasItem, kind: String, c: Vector2, r: float, col: C
 			_heart(ci, c + Vector2(0, r * 0.05), r, col)
 			ci.draw_circle(c + Vector2(-r * 0.45, -r * 0.35), r * 0.13, Color(1, 1, 1, 0.55))
 		"coin":
-			ci.draw_circle(c, r, Color("#b8860b"))
-			ci.draw_circle(c, r * 0.82, Color("#ffd34d"))
-			ci.draw_arc(c, r * 0.58, 0, TAU, 20, Color("#c99a1e"), maxf(1.5, r * 0.12), true)
+			ci.draw_circle(c, r, Color("#a9812c"))
+			ci.draw_circle(c, r * 0.82, Color("#eeca6f"))
+			ci.draw_arc(c, r * 0.58, 0, TAU, 20, Color("#ba943f"), maxf(1.5, r * 0.12), true)
 			ci.draw_circle(c + Vector2(-r * 0.3, -r * 0.3), r * 0.16, Color(1, 1, 1, 0.6))
 		"gem":
 			var top := PackedVector2Array([c + Vector2(-r, -r * 0.25), c + Vector2(-r * 0.5, -r * 0.8), c + Vector2(r * 0.5, -r * 0.8), c + Vector2(r, -r * 0.25)])
 			var low := PackedVector2Array([c + Vector2(-r, -r * 0.25), c + Vector2(r, -r * 0.25), c + Vector2(0, r * 0.95)])
-			ci.draw_colored_polygon(top, Color("#9ff3ff"))
-			ci.draw_colored_polygon(low, Color("#38c8ff"))
+			ci.draw_colored_polygon(top, Color("#b3e1ee"))
+			ci.draw_colored_polygon(low, Color("#60b2dd"))
 			ci.draw_line(c + Vector2(-r * 0.5, -r * 0.25), c + Vector2(0, r * 0.95), Color(1, 1, 1, 0.5), 1.5, true)
 			ci.draw_line(c + Vector2(r * 0.5, -r * 0.25), c + Vector2(0, r * 0.95), Color(1, 1, 1, 0.3), 1.5, true)
 		"shard":   # three violet crystal shards: a tall one in the middle, two leaning beside it
@@ -471,9 +478,9 @@ static func draw_icon(ci: CanvasItem, kind: String, c: Vector2, r: float, col: C
 				var tip := base + up * hgt
 				var shoulder := base + up * hgt * 0.72
 				var body := PackedVector2Array([base - side * 0.8, shoulder - side, tip, shoulder + side, base + side * 0.8])
-				ci.draw_colored_polygon(body, Color("#7a3fd8") if lean != 0.0 else Color("#9a5cf0"))
+				ci.draw_colored_polygon(body, Color("#654eaa") if lean != 0.0 else Color("#8469c3"))
 				# the lit face and the edge highlight
-				ci.draw_colored_polygon(PackedVector2Array([base - side * 0.8, shoulder - side, tip, base]), Color("#c79bff"))
+				ci.draw_colored_polygon(PackedVector2Array([base - side * 0.8, shoulder - side, tip, base]), Color("#b5a1de"))
 				ci.draw_line(base, tip, Color(1, 1, 1, 0.55), maxf(1.0, r * 0.06), true)
 			ci.draw_circle(c + Vector2(-r * 0.08, -r * 0.55), r * 0.08, Color(1, 1, 1, 0.8))
 		"lock", "unlock":

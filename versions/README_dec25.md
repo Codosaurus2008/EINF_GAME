@@ -1,0 +1,131 @@
+# Sunward
+
+You are the last pilot of an old research ship in a solar system that is getting darker. The **Umbra**
+drink the light of the planets and use the animals for what they can do: the ice armour of Glacia, the
+healing of Aquora, the lightning of Voltara. Some animals got away. They came to **Pebble**, the lonely
+rock at the edge that the Umbra overlooked - and would not leave your ship again.
+
+So you fly: free one planet after the other, all the way in to the Sun.
+
+Made in Godot 4.7 (Compatibility renderer), everything in GDScript. The look: a space programme of the
+eighties, thirty years in service - enamel, bakelite, chipped paint, orange, red and grey.
+
+A new player first sees the **prologue** (37 seconds, *Space* skips it; the first page has a button for it).
+
+## Start
+In Godot 4.7: **Import**, choose `project.godot`, press **F5**.
+After an update, restart Godot once so that it reads the new files.
+
+## How it goes
+1. **Free a planet** - a battle on a hex board. Buy creatures, place them on your half, they fight by
+   themselves. Win 4 combats before you lose 3.
+2. **Land on it** - in the cockpit of your capsule. Open the door and step out.
+3. **Catch animals** - throw bio-orbs. Shy ones run, big ones charge.
+4. **Fuse** - three animals of a planet become one fighting creature with its element.
+5. **Build a shard mine** - shards pay for levels, fusions and more mines.
+6. **Orders** (J on a planet, *Orders* in the top bar) - more shards: a ration card with one stamp a day,
+   three orders a day, wanted animals on every planet, a long programme.
+7. **Hybreed** - two creatures from level 4 on become a hybrid with the elements of both (up to 4).
+8. On to the next planet, one step closer to the Sun.
+
+**The harder an animal is to find and to catch, the better it fuses** (25% to 92%). Strong ones crack the
+glass: it takes two or three orbs in a row. A dangerous animal knocks you out with three hits; you heal
+slowly, faster in your capsule.
+
+## How long it takes
+An egg needs hours, and the clock tells you whether it worked: a copy of a parent 20 min to 2 h 20, two
+elements 1 h 15 to 6 h 30, three 9 to 13 h, four 20 to 24 h. Fusions take 8 min to 2 h 30 (the very first
+one 40 seconds). Shards finish either at once. A new player starts with 60 shards; with two visits a day
+it is about three weeks to the Sun (`tools/economy.py` in the developer's workshop plays it through).
+
+**Players from before December 25 keep the test settings**: endless shards, everything in seconds, the
+Umbra always just as strong as your crew. To play the real game, make a new player (Esc, *Switch player*).
+
+## The system (from outside to the Sun)
+| Planet | What its animals can do | Strength in battle |
+|---|---|---|
+| Pebble (asteroid, home) | make do with anything | Improvise: +8% attack for every different element in the team |
+| Glacia (ice) | grow armour of ice | Frost Armor: takes 25% less damage |
+| Mycelia (fungus) | live with poison | Poison: 60% extra damage over 3 s |
+| Aquora (ocean) | wounds close by themselves | Healing Waters: heals the weakest ally every 3 s |
+| Verdis (jungle) | nobody sees them coming | Ambush: the first attack does triple damage |
+| Ferrum (iron and lava) | hit through any armour | Heavy Shot: ignores armour, +20% damage |
+| Voltara (storms) | store lightning | Chain Lightning: hits jump to 2 more enemies |
+| Solara (light) | drink light | Sunbeam: 25% chance of double damage |
+| The Sun | - | Radiance: 50% extra damage by burning |
+
+Strengths grow at level 4 (x1.5) and level 7 (x2).
+
+Every planet has **one creature species** of its own. Where and when you catch an animal (storm, night,
+deep water, a mountain) gives the creature a small trait. What the parents look like shows in hybrids.
+
+## Two disasters on every planet
+| Planet | The one you expect | The strange one |
+|---|---|---|
+| Pebble | Meteor storm: down into a deep crater | Moonquake: out into the open |
+| Glacia | Killer blizzard: into the ice hollow | Ice geysers: keep off the glowing cracks |
+| Mycelia | Spore fog: climb above it | Bat swarm: lamp off, stand still |
+| Aquora | Tsunami: up the rock island | Waterspout: run, or hide under a tree from the fish |
+| Verdis | Monsoon flood: above the water | Stampede: behind a thick tree |
+| Ferrum | Fire storm: into the hollow | Eruption: out of the glowing circles |
+| Voltara | Electric storm: into the hollow | Ball lightning: don't move |
+| Solara | Sandstorm: into the hollow | Solar flare: into the shade |
+
+## Keys
+**On foot**
+| Key | What it does |
+|---|---|
+| W A S D, mouse | walk, look |
+| Shift / Ctrl / Space | run / sneak / jump (also on an animal's back) |
+| 1 | hand: throw an orb, open the capsule door, crates |
+| 2 | scanner |
+| 3 | ride the animal in front of you, get off again |
+| 4 | whistle: your animals come |
+| 5 | lamp: automatic, on, off |
+| 6 | navigator (Shift: on / off) |
+| 7 | shard mine |
+| 8 | field guide |
+| J | orders: what pays shards today |
+| 9 | capsule: leave, or show where it is |
+| 0 | fusion lab, at the capsule |
+| Mouse wheel, left click | choose a tool, use it |
+| V / R | camera first / third person, repair the capsule |
+
+**In the capsule:** look around with the mouse, 1 presses what you look at. The dial chooses where you
+fly, the red button takes you there. **Space** skips the films of the landing and the way up.
+
+**Everywhere:** F1 help, F11 full screen, Esc menu (also: how loud music and sounds are), Backspace back to the galaxy map.
+
+**For testing:** F3 frames per second, F7 time runs faster, F8 next weather, F9 10 gems (editor only),
+F12 screenshot.
+
+## Where things are
+| File | What it does |
+|---|---|
+| `scripts/game.gd` | all rules and numbers, planets, saving |
+| `scripts/main.gd` | changes between the screens, help texts |
+| `scripts/map_screen.gd`, `cosmos.gd` | galaxy map, painted planets and sky |
+| `scripts/battle_*.gd` | the battle: rules (`sim`), board, figures, effects, screen |
+| `scripts/breed_screen.gd`, `genmod_lab.gd` | hybreeding, fusion lab |
+| `scripts/orders.gd`, `orders_board.gd` | orders, ration card, wanted animals, programme |
+| `scripts/snd.gd`, `audio/` | music and sounds |
+| `scripts/shutter.gd` | the steel doors between two pages |
+| `scripts/retro.gd`, `ui.gd`, `icons.gd` | the look of panels, buttons and symbols |
+| `scripts/ship/` | your ship, its hall, the stage of a single creature, the hatching |
+| `scripts/creatures/` | the fighting creatures: species, bodies, movement |
+| `scripts/explore/explore_screen.gd` | everything on a planet: tools, riding, disasters, interface |
+| `scripts/explore/pilot.gd`, `cockpit.gd`, `capsule.gd` | getting in and out, flying, the cabin, the hull |
+| `scripts/explore/explorer.gd`, `suit.gd` | you and your space suit |
+| `scripts/explore/biomes.gd` | what grows, lives and lies on every planet |
+| `scripts/explore/sphere_world.gd`, `sphere_terrain.gd` | the round planets |
+| `scripts/explore/disasters.gd`, `weather.gd` | disasters and weather |
+| `scripts/explore/wildlife.gd`, `fauna.gd` | how animals behave, how they are built and move |
+| `scripts/explore/films.gd`, `loading_screen.gd`, `art/film/` | the films of landing and leaving |
+| `scripts/prologue.gd` | the prologue, and the epilogue once the Sun is free |
+| `scripts/explore/baked.gd`, `art/planets/`, `art/animals.res`, `art/fungi/` | worked out once and kept: far ground, homes of the animals, their photos, the mushrooms |
+| `scripts/explore/shader_store.gd`, `program_list.gd` | short loading, no stutter while you play |
+
+`versions/` holds older versions and update packages; Godot ignores it. The log of the last game is in
+Godot under *Project > Open User Data Folder*, `logs/godot.log`.
+
+Sources of sounds and fonts: `CREDITS.txt`.

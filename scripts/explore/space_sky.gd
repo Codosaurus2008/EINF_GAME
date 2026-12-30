@@ -25,6 +25,8 @@ var active := 0
 var bodies := {}                  # n -> MeshInstance3D
 var sky_mat: ShaderMaterial
 var checked := false
+var turn := 0
+var _last_v := Vector3.ZERO
 
 const CLOUDS := {"voltara": [Color(0.16, 0.15, 0.3), 0.6], "aquora": [Color(1, 1, 1), 0.35],
 	"verdis": [Color(1, 1, 1), 0.3], "glacia": [Color(0.92, 0.95, 1.0), 0.35],
@@ -34,8 +36,7 @@ const CLOUDS := {"voltara": [Color(0.16, 0.15, 0.3), 0.6], "aquora": [Color(1, 1
 func setup(w: SphereWorld) -> void:
 	world = w
 	active = Game.planet_index(w.pid)
-	var shader := Shader.new()
-	shader.code = BODY_SHADER
+	var shader := ShaderStore.of(BODY_SHADER)
 	for n in SolarSystem.ORBITS.size():
 		if n == active:
 			continue
@@ -70,8 +71,7 @@ func setup(w: SphereWorld) -> void:
 		_bake_queue.append(active)
 	# the stars: a sky that turns with the system
 	sky_mat = ShaderMaterial.new()
-	sky_mat.shader = Shader.new()
-	sky_mat.shader.code = SKY_SHADER
+	sky_mat.shader = ShaderStore.of(SKY_SHADER)
 	sky_mat.set_shader_parameter("stars", w._star_texture())
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
@@ -112,6 +112,60 @@ func update_now() -> void:
 	world.sun_disk.scale = Vector3.ONE * SolarSystem.SUN_RADIUS * sk
 	# stars: the sky turns with the planet (system direction of every view direction)
 	sky_mat.set_shader_parameter("rot", q.inverse())
+	# (Dec 24) in daylight the stars go out before the capsule is down in the clouds
+	# (from where the camera really is: `viewer` rests while you fly away)
+	var eye := cam
+	var ac := world.get_viewport().get_camera_3d()
+	if ac != null and ac.global_position.length() > 1.0:
+		eye = ac.global_position
+	var up := eye.normalized()
+	var day := smoothstep(-0.20, 0.16, up.dot(world.sun_dir))
+	var high := smoothstep(62.0, 125.0, eye.length() - world.radius)
+	sky_mat.set_shader_parameter("star_k", 1.0 if world.pid == "pebble" else 1.0 - day * (1.0 - high))
+	# (behind the shell of air lies its own colour: through the hair-thin gaps between its triangles a
+	# line of black dots shone through)
+	var air := Color(world.biome["sky_top"]).lerp(Color(world.biome["sky_horizon"]), 0.45).srgb_to_linear()
+	sky_mat.set_shader_parameter("air", Vector3(air.r, air.g, air.b) * day)
+	_light_from_sky(up, high)
+
+
+## (Dec 26) The light that comes from all sides is no longer one colour: blue from above, bright from the
+## horizon, the colour of the ground from below - and glass, metal and wet things mirror it
+func _light_from_sky(up: Vector3, high: float, paint := true) -> void:
+	var b := world.biome
+	var top := Color(b["sky_top"]).srgb_to_linear()
+	var hor := Color(b["sky_horizon"]).srgb_to_linear()
+	var lamp := world.sun.light_color.srgb_to_linear()
+	var gloom := smoothstep(0.35, 0.75, world.weather.dark) if world.weather != null else 0.0
+	var day := world.daylight
+	var land: Color = Color(b.get("ground_horizon", Color(0.4, 0.4, 0.4))).srgb_to_linear()
+	var zs: Array = world.terrain.zones[0]
+	land = Color(zs[1]).srgb_to_linear().lerp(land, 0.4)
+	var lit := (0.85 * (1.0 - gloom * 0.6) * day + 0.03)
+	if paint:
+		for e: Array in [["sk_up", up], ["sk_sun", world.sun_dir], ["sk_top", Vector3(top.r, top.g, top.b)], ["sk_hor", Vector3(hor.r, hor.g, hor.b)],
+				["sk_ground", Vector3(land.r, land.g, land.b) * lit], ["sk_lamp", Vector3(lamp.r, lamp.g, lamp.b) * (1.0 - gloom)], ["sk_gloom", gloom]]:
+			sky_mat.set_shader_parameter(e[0], e[1])
+	# how bright that picture is on a level place, against how bright it was meant to be: the same light on
+	# average, only no longer from everywhere alike
+	var sm := up.dot(world.sun_dir)
+	var dy := smoothstep(-0.20, 0.16, sm)
+	var c := (top * 0.95).lerp(hor * 1.25, 0.30)
+	var lum := (c.r * 0.30 + c.g * 0.55 + c.b * 0.15) * lerpf(1.0, 0.55, gloom * 0.85) * dy + (0.025 + (top.r * 0.3 + top.g * 0.55 + top.b * 0.15) * 0.05) * (1.0 - dy) + 0.05 * dy
+	var old := world.amb_c.srgb_to_linear()
+	var want := (old.r * 0.30 + old.g * 0.55 + old.b * 0.15) * (world.cur_ambient * 1.12 + world.flash_k)
+	var k := want / maxf(lum, 0.004) if world.underwater <= 0.0 else 0.0
+	var part := 0.0 if world.underwater > 0.0 or world.occupied else 0.75 * (1.0 - high)
+	world.env.fog_aerial_perspective = part * 0.87
+	world.env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	world.env.ambient_light_sky_contribution = part
+	world.env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	if part > 0.0:
+		world.env.ambient_light_energy = k
+		var f := (world.cur_ambient + world.flash_k) / maxf(k, 0.0001)
+		world.env.ambient_light_color = Color(old.r * f, old.g * f, old.b * f).linear_to_srgb()
+	else:
+		world.env.ambient_light_energy = world.cur_ambient + world.flash_k
 
 
 func _process(_delta: float) -> void:
@@ -123,7 +177,14 @@ func _process(_delta: float) -> void:
 func _update_frame(_delta: float) -> void:
 	if world == null:
 		return
-	update_now()
+	# (Dec 26: down on the ground nothing up there moves by a pixel within a few pictures)
+	turn += 1
+	var v := world.viewer
+	if turn % 5 != 0 and v.length() > 1.0 and v.length() < world.radius + 25.0 and _last_v.distance_to(v) < 3.0:
+		_light_from_sky(v.normalized(), 0.0, false)
+	else:
+		_last_v = v
+		update_now()
 	_bake_step()
 
 
@@ -172,7 +233,7 @@ func _bake_step() -> void:
 			var lon := ((x + 0.5) / TEX_W - 0.5) * TAU
 			var d := Vector3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon))
 			var h := t2.height(d)
-			var c := t2.vertex_color(d, h, 0.0)
+			var c := t2.vertex_color(d, h, 0.0).linear_to_srgb()
 			var glow := 0.0
 			if wl2 > -900.0 and h < wl2:
 				match kind:
@@ -248,9 +309,42 @@ const SKY_SHADER := """
 shader_type sky;
 uniform sampler2D stars : source_color, filter_linear, repeat_enable;
 uniform mat3 rot = mat3(1.0);
+uniform float star_k = 1.0;
+uniform vec3 air = vec3(0.0);
+// (Dec 26) the soft picture of the sky that lights everything and is mirrored in glass, metal and wet stone
+// (32 x 32, the engine draws it anew all the time): from the same colours as the shell of air (Looks.SKY)
+uniform vec3 sk_up = vec3(0.0, 1.0, 0.0);
+uniform vec3 sk_sun = vec3(0.0, 1.0, 0.0);
+uniform vec3 sk_top = vec3(0.3);
+uniform vec3 sk_hor = vec3(0.6);
+uniform vec3 sk_dusk = vec3(1.0, 0.45, 0.16);
+uniform vec3 sk_ground = vec3(0.1);
+uniform vec3 sk_lamp = vec3(1.0);       // colour and strength of the sun
+uniform float sk_gloom = 0.0;
 void sky() {
+	if (AT_CUBEMAP_PASS) {
+		vec3 e = normalize(EYEDIR);
+		float mu = dot(e, sk_up);
+		float sm = dot(sk_up, sk_sun);
+		float dy = smoothstep(-0.20, 0.16, sm);
+		float hz = exp(-max(mu, 0.0) * 3.6);
+		vec3 k = mix(sk_top * 0.95, sk_hor * 1.25, hz * 0.94);
+		float dusk = smoothstep(0.38, 0.02, sm) * smoothstep(-0.30, -0.02, sm);
+		float sd = max(dot(e, sk_sun), 0.0);
+		k = mix(k, sk_dusk * (0.35 + 0.8 * sd), dusk * hz * 0.7);
+		k += sk_lamp * (pow(sd, 4.0) * 0.22 + pow(sd, 24.0) * 0.9) * (0.2 + 0.8 * dy);
+		k = mix(k, vec3(dot(k, vec3(0.3, 0.55, 0.15))) * 0.55, sk_gloom * 0.85);
+		k = mix(vec3(0.016, 0.024, 0.055) + sk_top * 0.05, k, dy);
+		k = mix(sk_ground, k, smoothstep(-0.16, 0.05, mu));
+		COLOR = k;
+	} else {
 	vec3 d = normalize(rot * EYEDIR);
 	vec2 uv = vec2(atan(d.x, -d.z) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265);
-	COLOR = texture(stars, uv).rgb;
+	vec3 c = textureLod(stars, uv, 0.0).rgb;
+	// the bright stars twinkle
+	float b = max(c.r, max(c.g, c.b));
+	float ph = sin(uv.x * 2900.0) * 3.0 + sin(uv.y * 2300.0) * 3.0;
+	COLOR = c * (1.0 + smoothstep(0.5, 0.85, b) * 0.4 * sin(TIME * 2.6 + ph)) * 1.35 * star_k + air * (1.0 - star_k);
+	}
 }
 """

@@ -13,14 +13,14 @@ const MAX_PER_CREATURE := 3
 ## name, what it does (shown to the player), the effect: hp / atk (+x), range (+hexes), or a battle
 ## effect for BattleSim (fx: haste = faster attacks, dodge, armor)
 const TRAITS := {
-	"storm": {"name": "Storm-born", "desc": "+15% attack speed", "fx": {"haste": 0.15}, "color": Color("#b49cff")},
-	"rain": {"name": "Rain-soaked", "desc": "+12% health", "hp": 0.12, "color": Color("#7fc8ff")},
-	"snow": {"name": "Frost-hardened", "desc": "takes 8% less damage", "fx": {"armor": 0.08}, "color": Color("#d8f4ff")},
-	"night": {"name": "Night-caught", "desc": "dodges 10% of attacks", "fx": {"dodge": 0.10}, "color": Color("#8a8cff")},
-	"dusk": {"name": "Twilight", "desc": "+10% attack", "atk": 0.10, "color": Color("#ffb07a")},
-	"deep": {"name": "Deep-sea", "desc": "+15% health", "hp": 0.15, "color": Color("#3fb0ff")},
-	"peak": {"name": "Highlander", "desc": "+1 attack range", "range": 1.0, "color": Color("#c8e0a0")},
-	"giant": {"name": "Giant-blood", "desc": "+8% health and attack", "hp": 0.08, "atk": 0.08, "color": Color("#ffd27a")},
+	"storm": {"name": "Storm-born", "desc": "+15% attack speed", "fx": {"haste": 0.15}, "color": Color("#a7a0dd")},
+	"rain": {"name": "Rain-soaked", "desc": "+12% health", "hp": 0.12, "color": Color("#91bbe2")},
+	"snow": {"name": "Frost-hardened", "desc": "takes 8% less damage", "fx": {"armor": 0.08}, "color": Color("#daeaf2")},
+	"night": {"name": "Night-caught", "desc": "dodges 10% of attacks", "fx": {"dodge": 0.10}, "color": Color("#8590cf")},
+	"dusk": {"name": "Twilight", "desc": "+10% attack", "atk": 0.10, "color": Color("#efae7c")},
+	"deep": {"name": "Deep-sea", "desc": "+15% health", "hp": 0.15, "color": Color("#5fa0d8")},
+	"peak": {"name": "Highlander", "desc": "+1 attack range", "range": 1.0, "color": Color("#cad2ab")},
+	"giant": {"name": "Giant-blood", "desc": "+8% health and attack", "hp": 0.08, "atk": 0.08, "color": Color("#efcc8c")},
 }
 
 ## How high above the sea (metres) counts as a mountain

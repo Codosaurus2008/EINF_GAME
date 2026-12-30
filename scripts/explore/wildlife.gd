@@ -72,6 +72,19 @@ var sit_k := 0.0           # last noise it reacted to (world time)
 
 static var _skins := {}
 
+var fauna: FaunaModel = null     # (Dec 23) the sculpted model of this species (Fauna), if there is one
+var skel: Skeleton3D = null
+var gait_t := 0.0                # how far along it is in its steps
+var graze_k := 0.0
+var look_k := 0.0
+var rest_k := 0.0
+var sits := false             # rests sitting instead of lying
+var _last_p := Vector3.ZERO
+var _pace := 0.0
+var solid_as: Array = []         # its body on the ground (Crowd)
+var jam := 0.0                   # so long it has been walking against somebody
+var shy_k := 0.0                 # rooted ones duck when you come close
+
 
 func setup(id: String, w: SphereWorld, pos: Vector3, seed_value: int) -> void:
 	species_id = id
@@ -85,8 +98,10 @@ func setup(id: String, w: SphereWorld, pos: Vector3, seed_value: int) -> void:
 	reach = 1.2
 	rng.seed = seed_value
 	bold = clampf(rng.randfn(0.5, 0.22) + (0.15 if bool(sp.get("curious", false)) else 0.0) + (0.2 if bool(sp.get("predator", false)) else 0.0), 0.0, 1.0)
+	temper = Nature.temper(id, sp)
 	home = pos
 	position = pos
+	_vp = pos
 	target = pos
 	basis = SphereTerrain.surface_basis(pos.normalized(), rng.randf() * TAU)
 	heading = basis.z
@@ -100,7 +115,10 @@ func setup(id: String, w: SphereWorld, pos: Vector3, seed_value: int) -> void:
 	variant = posmod(seed_value, int(sp.get("variants", 1)))
 	rng.seed = hash(id) + 11 + variant * 7919
 	var pk := "%s|%d" % [id, variant]
-	if _protos.has(pk):
+	fauna = Fauna.wild(id, variant)
+	if fauna != null:
+		_from_fauna()
+	elif _protos.has(pk):
 		_from_proto(_protos[pk])
 	else:
 		var before := _vars()
@@ -120,15 +138,58 @@ func setup(id: String, w: SphereWorld, pos: Vector3, seed_value: int) -> void:
 ## only drawn up to ~25 m, big ones up to ~60 m (fading out). On the small planets the ground
 ## curves away after 20-40 m anyway, and fog hides the rest.
 func _limit_view() -> void:
-	var far := clampf(16.0 + size * 9.0, 22.0, 62.0)
+	var far := clampf(24.0 + size * 13.0, 30.0, 64.0)        # (Dec 27: small ones vanished 22 m away)
+	var small := size < 1.2
 	for n in find_children("*", "GeometryInstance3D", true, false):
 		var g := n as GeometryInstance3D
+		if g.name == "fur_mid" or g.name == "fur_far":
+			continue                               # (see "fur")
+		# (Dec 21) small animals cast no shadow: the shadow pass drew every one of them again
+		# (Dec 26) ... except the one you ride or hold and the nearest few, see set_shade
+		if small and g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			_casters.append(g)
+			g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		g.visibility_range_end = far
 		g.visibility_range_end_margin = 4.0
 		g.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+		if fauna != null:
+			if g.name == "fur":
+				# (Dec 26) every single hair only from close up, then every second, then every fourth
+				# (Dec 27: each where a hair is about as wide as a pixel - and the capybaras keep their coat as
+				# far as you can see them)
+				var last := far if fauna.meta.has("coat") else clampf(7.0 + size * 9.0, 9.0, 24.0)
+				var steps := [clampf(3.2 + size * 3.6, 4.5, 9.0), clampf(6.5 + size * 7.5, 9.0, 17.0), last]
+				var a := 0.0
+				var coats: Array = [g, g.get_parent().get_node_or_null("fur_mid"), g.get_parent().get_node_or_null("fur_far")]
+				for q in 3:
+					var c := coats[q] as GeometryInstance3D
+					if c == null:
+						continue
+					c.visibility_range_begin = a
+					c.visibility_range_end = steps[q] if q < 2 and coats[q + 1] != null else last
+					c.visibility_range_begin_margin = 0.0
+					c.visibility_range_end_margin = 0.0
+					a = c.visibility_range_end
+			continue
 		# small details (eyes, claws, ...) stop earlier still
 		if g is MeshInstance3D and (g as MeshInstance3D).get_aabb().get_longest_axis_size() < size * 0.12:
 			g.visibility_range_end = far * 0.45
+
+
+## Small animals: does it throw a shadow? (the big ones always do)
+var _casters: Array[GeometryInstance3D] = []
+var shade := false
+func set_shade(on: bool) -> void:
+	if on == shade:
+		return
+	shade = on
+	for g: GeometryInstance3D in _casters:
+		if is_instance_valid(g):
+			g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func small_one() -> bool:
+	return not _casters.is_empty()
 
 
 func prompt() -> String:
@@ -142,8 +203,18 @@ func interact(screen: Node) -> void:
 # ================================================================== looks
 func _mat(c: Color, glow := false, energy := 1.2) -> StandardMaterial3D:
 	if glow:
-		return WorldProps.std(c, 0.6, 0.0, c, energy)
-	return skin(c)
+		return WorldProps.std(_fur(c), 0.6, 0.0, c, energy * (0.6 if c.get_luminance() > 0.6 else 0.85))
+	return skin(_fur(c))
+
+
+## White fur reflects half of the light, not all of it: pale animals stay round in full sun
+static func _fur(c: Color) -> Color:
+	var l := c.srgb_to_linear()
+	var y := l.get_luminance()
+	if y <= 0.42:
+		return c
+	var k := (0.42 + (y - 0.42) * 0.25) / y
+	return Color(Color(l.r * k, l.g * k, l.b * k).linear_to_srgb(), c.a)
 
 
 ## Skin with fine scales / fur pattern and small bumps (instead of plain colour)
@@ -258,6 +329,51 @@ func _build() -> void:
 			loc = str(genes.get("loc", "legs"))
 			Xeno.build(self, species_id, genes, s, rng)
 	add_hitbox(maxf(0.5, s * 0.9), Vector3(0, s * 0.6, 0))
+
+
+## The sculpted animal: one skin on a skeleton
+func _from_fauna() -> void:
+	body = Node3D.new()
+	add_child(body)
+	bob = Node3D.new()
+	body.add_child(bob)
+	skel = Fauna.build(fauna, bob, size, true)
+	if plan == "xeno":
+		genes = sp.get("genes", {})
+		loc = str(genes.get("loc", "legs"))
+	add_hitbox(maxf(0.5, size * 0.9), Vector3(0, size * 0.6, 0))
+
+
+## Standing or walking on the ground (not flying, swimming, carried or in the middle of a jump)
+func on_ground() -> bool:
+	if held or swim_k > 0.3 or hop > 0.0:
+		return false
+	return plan in ["walker", "hopper", "crawler", "tripod"] or (plan == "xeno" and loc in ["legs", "radial", "crawl", "burrow", "climb", "sessile"])
+
+
+## Behind the camera (and not right beside you): its bones needn't move
+static var _cam_frame := -1
+static var _cam_pos := Vector3.ZERO
+static var _cam_fwd := Vector3.FORWARD
+func out_of_sight() -> bool:
+	if ridden or held:
+		return false
+	var f := Engine.get_process_frames()
+	if f != _cam_frame:
+		_cam_frame = f
+		var cam := get_viewport().get_camera_3d()
+		if cam == null:
+			return false
+		_cam_pos = cam.global_position
+		_cam_fwd = -cam.global_basis.z
+	var to := global_position - _cam_pos
+	var d := to.length()
+	return d > 4.0 + size * 2.0 and to.dot(_cam_fwd) < d * 0.45
+
+
+## How fast it really moves over the ground (m/s) - its steps follow this
+func pace_now() -> float:
+	return _pace
 
 
 # ================================================================== built once per species
@@ -445,7 +561,7 @@ static func _merge_list(list: Array) -> ArrayMesh:
 	var idx := PackedInt32Array()
 	for mi: MeshInstance3D in list:
 		var xf := mi.transform
-		var arr := mi.mesh.surface_get_arrays(0)
+		var arr := Geo.arrays(mi.mesh, 0)
 		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 		var base := verts.size()
 		verts.append_array(xf * v)
@@ -1358,10 +1474,25 @@ func _animate_model(_delta: float) -> void:
 
 
 # ================================================================== riding
-## Animals bigger than the explorer (60 cm) can be ridden (Q). Not sea animals, rooted ones or
+## Animals bigger than the explorer (60 cm) can be ridden (3). Not sea animals, rooted ones or
 ## burrowers.
 const RIDE_SIZE := 0.68               # (for the 90 cm explorer)
 var ridden := false
+## (Dec 18) your animal: "" wild, "follow" (walks after you), "stay" (left where you
+## got off it: waits there), "call" whistled for (comes to you, then follows).
+## Tame animals never run away and are never removed when you walk off.
+var tame := ""
+
+
+func set_tame(m: String) -> void:
+	tame = m
+	if state == "flee":
+		state = "idle"
+	if m == "stay":
+		home = position
+		target = position
+		state = "idle"
+		timer = 1.0
 var _seat := -1.0
 
 
@@ -1389,6 +1520,9 @@ func flies() -> bool:
 func seat_height() -> float:
 	if _seat >= 0.0:
 		return _seat
+	if fauna != null and fauna.meta.has("seat"):
+		_seat = float(fauna.meta["seat"]) * (size / (float(sp["size"]) * SCALE))
+		return _seat
 	var top := size * 0.6
 	var found := false
 	for c in bob.find_children("*", "MeshInstance3D", true, false):
@@ -1409,7 +1543,13 @@ func seat_height() -> float:
 
 func set_ridden(on: bool) -> void:
 	ridden = on
-	if not on:
+	if on:
+		set_shade(true)
+		idle_mode = ""          # (it gets up: it can't lie or sit under you)
+	else:
+		# an animal you rode waits where you got off (it doesn't run away any more)
+		if tame != "follow":
+			tame = "stay"
 		state = "idle"
 		timer = 2.0
 		moving = 0.0
@@ -1437,8 +1577,12 @@ func aquatic() -> bool:
 
 func set_held(on: bool) -> void:
 	held = on
+	if mad != "":
+		_calm_down(1.0)
+	rear_k = 0.0
 	if on:
 		state = "held"
+		set_shade(true)
 	else:
 		state = "idle"
 		timer = 1.5
@@ -1752,8 +1896,16 @@ var was_wet := false
 
 ## Water reacts to animals near you: rings and a small wake where they swim at the surface or
 ## wade through shallow water / rivers, a splash when they run into the water
+var _wfx_t := 0.0
 func _water_fx(delta: float, how: String) -> void:
 	wet_t -= delta
+	# (standing still, or on a planet without water: nothing splashes)
+	if moving < 0.05 and not was_wet:
+		return
+	_wfx_t -= delta
+	if _wfx_t > 0.0:
+		return
+	_wfx_t = 0.1
 	var u := position.normalized()
 	var h := world.terrain.height(u)
 	var surf := -INF
@@ -1780,7 +1932,13 @@ func _water_fx(delta: float, how: String) -> void:
 func _process(delta: float) -> void:
 	var _pt := Time.get_ticks_usec()
 	_update_frame(delta)
+	_vt += delta
+	if _vt > 0.12:
+		vel_now = (position - _vp) / _vt
+		_vp = position
+		_vt = 0.0
 	Prof.add("wildlife", _pt)
+var _vt := 0.0
 
 
 func _update_frame(delta: float) -> void:
@@ -1798,17 +1956,18 @@ func _update_frame(delta: float) -> void:
 	# far away: hidden and paused (faster)
 	var dist2 := position.distance_squared_to(pp)
 	# small animals disappear sooner than big ones (you can't see a mouse at 60 m anyway)
-	var vis_r := clampf(28.0 + size * 70.0, 28.0, 85.0) * world.detail_k
+	var vis_r := clampf(28.0 + size * 70.0, 28.0, 85.0) * maxf(world.detail_k, 0.7)
 	var far := dist2 > vis_r * vis_r
 	visible = not far
-	if far:
+	if far and tame != "follow" and tame != "call":
 		return
 	# medium distance: think and move only every third frame (with the time saved up)
 	# further away: think and move less often (every 3rd frame from 18 m, every 6th from 38 m)
-	if SphereWorld.optimize and dist2 > 18.0 * 18.0:
+	# (Dec 26: from 11 m every other frame)
+	if SphereWorld.optimize and (dist2 > 11.0 * 11.0 or (tame == "" and out_of_sight())):
 		lod_skip += 1
 		lod_dt += delta
-		if lod_skip % (6 if dist2 > 38.0 * 38.0 else 3) != 0:
+		if lod_skip % (6 if dist2 > 38.0 * 38.0 else (3 if dist2 > 18.0 * 18.0 or (tame == "" and out_of_sight()) else 2)) != 0:
 			return
 		delta = lod_dt
 	lod_dt = 0.0
@@ -1818,7 +1977,7 @@ func _update_frame(delta: float) -> void:
 	if plan == "xeno":
 		how = {"legs": "walker", "radial": "walker", "crawl": "walker", "hover": "floater", "wing": "flyer",
 			"swim": "swimmer", "burrow": "burrow", "climb": "climb", "sessile": "sessile"}.get(loc, "walker")
-	if _resting():
+	if _resting() and tame == "" and state != "flee":
 		how = "rest"
 	if how in ["swimmer", "jelly"] and world.terrain.height(position.normalized()) > world.water_level - 0.5:
 		how = "stranded"
@@ -1854,12 +2013,14 @@ func _update_frame(delta: float) -> void:
 	var h := heading - u * heading.dot(u)
 	if h.length() > 0.01:
 		heading = h.normalized()
-	var want := Basis(u.cross(heading).normalized(), u, heading).orthonormalized()
-	var cur := basis.orthonormalized()
-	if cur.determinant() < 0.0:
-		basis = want                              # (a mirrored basis can't be blended)
-	else:
-		basis = cur.slerp(want, minf(1.0, delta * 5.0))
+	var bz := basis
+	if bz.y.dot(u) < 0.99999 or bz.z.dot(heading) < 0.9999:
+		var want := Basis(u.cross(heading).normalized(), u, heading).orthonormalized()
+		var cur := bz.orthonormalized()
+		if cur.determinant() < 0.0:
+			basis = want                              # (a mirrored basis can't be blended)
+		else:
+			basis = cur.slerp(want, minf(1.0, delta * 5.0))
 	if bool(sp.get("sideways", false)):
 		body.rotation.y = PI / 2
 	_animate(delta)
@@ -1882,6 +2043,9 @@ func _near(p: Vector3, dist: float) -> Vector3:
 
 func _walkable(p: Vector3) -> bool:
 	var h := world.terrain.height(p.normalized())
+	# your swimming mounts go through any water to reach you
+	if tame != "" and water_mount() and world.water_level > -900.0 and h < world.water_level:
+		return true
 	if bool(sp.get("amphibious", false)) and world.water_level > -900.0 and str(world.biome["water"]) == "ocean":
 		# (capybaras swim: shallow sea and lakes are fine, not the open deep sea)
 		return h > world.water_level - 3.0 and world.terrain.slope(p) < 0.45
@@ -1926,27 +2090,268 @@ func _pick_target(radius: float) -> void:
 	state = "move"
 
 
+## (Dec 23) the ground under a standing animal and whether the way is free are not worked out
+## again in every frame: that was two thirds of what the animals cost
+var _gr := 0.0                   # ground radius under it
+var _gr_at := Vector3.ZERO       # ... where that was worked out
+var _gr_t := 0.0
+var _way_t := 0.0
+var _swim_t := 0.0
+var _swim_r := -INF
+
+
+# ================================================================== temper (Dec 24)
+## Every species has its temper (Nature): shy ones watch you, then run; calm ones let you come;
+## curious ones come to you; big and hunting ones warn you - and charge when you don't listen.
+var temper := "shy"
+var alert_t := 0.0               # it has noticed you and watches
+var cracks := 0                  # orbs it has broken (see Orbs): one or two more hold it
+var crack_at := -99.0
+var mad := ""                    # "", "warn", "go", "cool"
+var mad_t := 0.0
+var mad_dir := Vector3.ZERO
+var mad_hit := false
+var _calm_t := 0.0               # leaves you alone for a while after an attack
+var rear_k := 0.0                # rears up to warn you
+var spring := 0.0                # height of a pounce (m)
+var _dust_t := 0.0
+var vel_now := Vector3.ZERO      # how it really moves (m/s): an orb has to be thrown ahead of it
+var _vp := Vector3.ZERO
+
+
+## How loud and visible you are: sneaking (Ctrl) lets you come twice as close, running doesn't
+func _notice() -> float:
+	var v := world.player_speed()
+	return 0.5 if v < 1.7 else (1.7 if v > 4.6 else 1.0)
+
+
+func _wary(delta: float, pp: Vector3, to_player: Vector3, d: float) -> void:
+	var k := _notice()
+	if heading.dot(to_player) < -0.35 * d:
+		k *= 0.65                             # (it has no eyes in its back)
+	var near := lerpf(9.0, 5.5, bold) * k + size * 0.6
+	match temper:
+		"calm":
+			if state != "flee" and d < 3.0 + size and world.player_speed() > 4.6:
+				_run_off(pp, 4.0)
+			elif d < 5.0 and state == "idle":
+				_face(to_player, delta * 0.5)
+				timer = maxf(timer, 0.4)
+		"curious":
+			if world.player_speed() > 4.6 and d < 6.0 and state != "flee":
+				_run_off(pp, 7.0)
+			elif d < 15.0 and d > 2.6 + size and state != "flee" and world.player_speed() < 3.4:
+				if state == "idle":
+					timer -= delta * 2.0
+					if timer <= 0.0:
+						target = pp - to_player.normalized() * (2.3 + size)
+						state = "move"
+			elif d <= 2.6 + size and state != "flee":
+				state = "idle"
+				timer = maxf(timer, 0.8)
+				idle_mode = "look"
+				_face(to_player, delta)
+		_:
+			if state == "flee":
+				if d > near * 2.6 + 6.0:
+					state = "idle"
+					timer = rng.randf_range(1.5, 3.5)
+					idle_mode = "look"
+				elif position.distance_to(target) < 1.2:
+					_run_off(pp, 14.0)
+			elif d < near:
+				# it stops, lifts its head and looks at you - hold still now
+				if alert_t <= 0.0:
+					state = "idle"
+					idle_mode = "look"
+				alert_t += delta
+				timer = maxf(timer, 0.5)
+				_face(to_player, delta * 1.5)
+				if d < near * 0.55 or (alert_t > lerpf(0.4, 1.5, bold) and world.player_speed() > 0.6):
+					_run_off(pp, 14.0)
+			else:
+				alert_t = maxf(0.0, alert_t - delta * 0.4)
+
+
+## It broke an orb: a shy one runs for it ...
+func scare() -> void:
+	if loc == "sessile" or aquatic():
+		return
+	_run_off(world.player_pos(), 16.0)
+
+
+## ... a dangerous one comes for you at once
+func enrage() -> void:
+	if mad == "" and Nature.DANGER.has(species_id):
+		mad = "warn"
+		world.mad_count += 1
+		world.play_sfx(str(MAD_SOUND.get(species_id, "snarl")), 1.0, position, 10.0)
+		world.warned.emit(self)
+	if mad == "warn":
+		mad_t = minf(maxf(mad_t, 0.45), 0.6)
+	_calm_t = 0.0
+
+
+func _run_off(pp: Vector3, far: float) -> void:
+	var u := position.normalized()
+	var away := position - pp
+	away = (away - u * away.dot(u)).normalized()
+	if away.length() < 0.5:
+		away = heading
+	target = world.ground_point(position + away * far)
+	for a: float in [0.0, 0.5, -0.5, 1.1, -1.1, 1.8, -1.8]:
+		var q := world.ground_point(position + away.rotated(u, a + rng.randf_range(-0.25, 0.25)) * far * rng.randf_range(0.8, 1.2))
+		if _walkable(q):
+			target = q
+			break
+	state = "flee"
+	idle_mode = ""
+	alert_t = 0.0
+
+
+const MAD_SOUND := {"moss_bear": "roar", "mushroom_boar": "grunt", "sail_elephant": "trumpet", "gloom_baboon": "screech", "storm_yak": "growl", "basalt_ram": "grunt",
+	"drift_hulk": "roar", "frost_stag": "grunt", "rockhorn_goat": "grunt", "crater_maw": "growl", "ash_hunter": "hiss", "hyphal_stalker": "hiss", "glacia_gen_7": "hiss", "solara_gen_7": "hiss", "thunderback": "growl"}
+
+## Warn, then charge. Returns true while the animal is busy with you. The charge goes where you
+## stood: step aside and it runs past.
+func _angry(delta: float, pp: Vector3, to_player: Vector3, d: float) -> bool:
+	var dg: Array = Nature.DANGER[species_id]
+	var how := str(dg[0])
+	var reach_r := float(dg[2]) + size * 1.4
+	mad_t -= delta
+	_calm_t -= delta
+	rear_k = move_toward(rear_k, 1.0 if mad == "warn" else 0.0, delta * 3.0)
+	match mad:
+		"":
+			if _calm_t > 0.0 or not world.prey_ok or d > reach_r * (0.8 if _notice() < 0.6 else 1.0) or world.mad_count >= 2:
+				return false
+			mad = "warn"
+			mad_t = 1.5 if how != "snap" else 0.9
+			world.mad_count += 1
+			world.play_sfx(str(MAD_SOUND.get(species_id, "snarl")), clampf(0.5 + size * 0.4, 0.5, 1.0), position, 10.0)
+			world.warned.emit(self)
+		"warn":
+			moving = move_toward(moving, 0.0, delta * 4.0)
+			_face(to_player, delta * 1.8)
+			idle_mode = "x"
+			if how == "snap":
+				_dust_t -= delta
+				if _dust_t <= 0.0:
+					_dust_t = 0.15
+					Effects.dust(world, position, position.normalized(), Color(0.5, 0.46, 0.42), 0.4)
+			if d > reach_r * 1.5 or not world.prey_ok:
+				_calm_down(1.5)
+			elif mad_t <= 0.0:
+				if how == "throw":
+					world.throw_fruit(position + position.normalized() * size * 0.9, float(dg[1]), self)
+					mad = "cool"
+					mad_t = 1.8
+				else:
+					mad = "go"
+					mad_t = 1.9 if how == "charge" else (0.62 if how == "pounce" else 0.5)
+					mad_hit = false
+					var u0 := position.normalized()
+					mad_dir = to_player + world.player_velocity() * 0.25
+					mad_dir = (mad_dir - u0 * mad_dir.dot(u0)).normalized()
+					if how == "charge":
+						world.play_sfx("gallop", 0.9, position, 9.0)
+					burrow_t = 3.0
+					submerged = 0.0
+		"go":
+			var u := position.normalized()
+			var td := (to_player - u * to_player.dot(u)).normalized()
+			mad_dir = (mad_dir + td * delta * 0.7).normalized()
+			mad_dir = (mad_dir - u * mad_dir.dot(u)).normalized()
+			var v := 8.4 if how == "charge" else (9.5 if how == "pounce" else 2.0)
+			var nxt := world.ground_point(position + mad_dir * v * delta)
+			if _walkable(nxt) and not world.walk_blocked(nxt):
+				position = nxt
+			else:
+				mad_t = minf(mad_t, 0.0)          # (ran into a rock or to the water's edge)
+				if how == "charge" and not mad_hit:
+					world.play_sfx("thud", 0.8, position, 8.0)
+			spring = sin(clampf(1.0 - mad_t / 0.62, 0.0, 1.0) * PI) * 1.1 if how == "pounce" else 0.0
+			heading = mad_dir
+			moving = 1.0
+			_dust_t -= delta
+			if _dust_t <= 0.0:
+				_dust_t = 0.09
+				Effects.dust(world, position, u, Color(0.62, 0.55, 0.45), 0.3 + size * 0.5)
+			if not mad_hit and d < size * 0.75 + 0.6 and pp.length() - position.length() < 0.8 + size * 0.5 and world.prey_ok:
+				mad_hit = true
+				mad_t = minf(mad_t, 0.35)
+				world.struck.emit(float(dg[1]), mad_dir, self)
+			if mad_t <= 0.0:
+				mad = "cool"
+				mad_t = 2.0
+				spring = 0.0
+		"cool":
+			moving = move_toward(moving, 0.0, delta * 3.0)
+			if mad_t <= 0.0:
+				_calm_down(5.0 if mad_hit else 3.0)
+	_gr = 0.0
+	return mad != ""
+
+
+func _calm_down(pause: float) -> void:
+	if mad != "":
+		world.mad_count = maxi(0, world.mad_count - 1)
+	mad = ""
+	spring = 0.0
+	_calm_t = pause
+	idle_mode = ""
+	state = "idle"
+	timer = 0.6
+	target = home
+
+
+func _exit_tree() -> void:
+	if mad != "" and world != null and is_instance_valid(world):
+		world.mad_count = maxi(0, world.mad_count - 1)
+
+
 func _ground(delta: float, pp: Vector3) -> void:
+	var went := false
 	var to_player := pp - position
 	var d := to_player.length()
 	var fast := 1.0
-	if d < 9.0:
-		if bool(sp.get("curious", false)) or bold > 0.82:
-			# stop and look at the visitor
-			if state == "move" and d < 5.0:
-				state = "idle"
-				timer = 1.5
-			if state == "idle":
-				_face(to_player, delta)
-				timer = maxf(timer, 0.6)
-		elif d < lerpf(9.0, 4.0, bold) and state != "flee" and (world.player_speed() > lerpf(4.2, 7.0, bold) or (d < lerpf(3.5, 1.5, bold) and not bool(sp.get("lazy", false)))):
-			var away := position - to_player.normalized() * 9.0
-			var p := world.ground_point(away)
-			if _walkable(p):
-				target = p
-				state = "flee"
+	if tame == "follow" or tame == "call":
+		# walks after you, stops a few steps away
+		var keep := 2.2 + size * 0.8
+		if d > keep + 1.0:
+			target = pp - to_player.normalized() * keep
+			state = "move"
+			# (you whistled: it comes at a gallop and slows down close to you)
+			fast = clampf((10.5 if d > 9.0 else (6.0 if d > 5.0 else 3.4)) / maxf(speed, 0.15), 1.2, 16.0)
+			_dust_t -= delta
+			if d > 7.0 and _dust_t <= 0.0 and swim_k < 0.3:
+				_dust_t = 0.13
+				Effects.dust(world, position, position.normalized(), Color(0.62, 0.55, 0.45), 0.35 + size * 0.5)
+		elif state == "move":
+			state = "idle"
+			timer = 1.0
+			if tame == "call":
+				tame = "follow"
+		if state == "idle":
+			_face(to_player, delta)
+			timer = maxf(timer, 0.5)
+	elif tame == "stay":
+		# tied / waiting: stays on the spot, looks around
+		target = home
+		if state == "move" and position.distance_to(home) < 0.5:
+			state = "idle"
+		timer = maxf(timer, 0.5)
+		if d < 6.0:
+			_face(to_player, delta * 0.5)
+	if tame != "":
+		pass
+	elif temper == "danger" and _angry(delta, pp, to_player, d):
+		return
+	elif d < 22.0:
+		_wary(delta, pp, to_player, d)
 	if state == "flee":
-		fast = 2.2
+		# (small ones scurry, big ones really run)
+		fast = maxf(2.2, clampf(1.3 + size * 6.0, 1.4, 6.6) / maxf(speed, 0.15))
 	var lift := 0.0
 	match state:
 		"idle":
@@ -1985,7 +2390,14 @@ func _ground(delta: float, pp: Vector3) -> void:
 					partner = null
 			else:
 				var nxt := world.ground_point(position + dir.normalized() * speed * fast * delta)
-				if not _walkable(nxt):
+				# (one look ahead for the next quarter of a metre)
+				_way_t -= delta * speed * fast
+				var free := true
+				if _way_t <= 0.0:
+					_way_t = 0.25
+					free = _walkable(nxt) and (speed * fast < 0.5 or _walkable(position + dir.normalized() * 0.3))
+				if not free:
+					_way_t = 0.0
 					state = "idle"
 					timer = rng.randf_range(0.5, 1.5)
 				else:
@@ -1995,16 +2407,31 @@ func _ground(delta: float, pp: Vector3) -> void:
 							hop = 0.0
 						if hop > 0.05:
 							position = nxt
+							went = true
 					else:
 						position = nxt
+						went = true
 					moving = move_toward(moving, 1.0, delta * 3.0)
 					_face(dir, delta)
-	position = world.ground_point(position, lift)
-	if bool(sp.get("amphibious", false)):
-		# deep enough: it swims - only the top of the back and the head (eyes, ears, nostrils
+	var u2 := position.normalized()
+	_gr_t -= delta
+	if went:
+		_gr = position.length()
+		_gr_at = u2
+	elif _gr_t <= 0.0 or _gr <= 0.0 or u2.distance_squared_to(_gr_at) > 1e-8:
+		_gr_t = 0.4 + rng.randf() * 0.2
+		_gr_at = u2
+		_gr = world.ground_point(position).length()
+	position = u2 * (_gr + lift)
+	if bool(sp.get("amphibious", false)) or world.tide_on or water_lift > 0.01:
+		# deep enough: it swims (in the monsoon flood everybody has to) - only the top of the back and the head (eyes, ears, nostrils
 		# high up) stay above the water
-		var sr := world.swim_surface(position)
-		var gr := position.length()
+		_swim_t -= delta
+		if _swim_t <= 0.0:
+			_swim_t = 0.06 if swim_k > 0.0 or water_lift > 0.01 else 0.3
+			_swim_r = world.swim_surface(position)
+		var sr := _swim_r
+		var gr := _gr
 		var want_lift := 0.0
 		if sr > -INF and sr - gr > size * 0.42:
 			want_lift = sr - gr - size * 0.36
@@ -2016,6 +2443,8 @@ func _ground(delta: float, pp: Vector3) -> void:
 
 
 func _float(delta: float, pp: Vector3) -> void:
+	if _alt >= 0.0 and _come_flying(delta, pp):
+		return
 	var to_player := pp - position
 	if to_player.length() < 10.0 and bool(sp.get("curious", false)):
 		# drift towards the visitor and circle in front of it
@@ -2037,20 +2466,68 @@ func _float(delta: float, pp: Vector3) -> void:
 			else:
 				position += dir.normalized() * speed * delta
 				_face(dir, delta)
-	var lift := float(sp.get("hover", 1.6)) * SCALE + size + sin(t * 1.3) * 0.2
+	if _alt < 0.0:
+		_alt = _high(99.0) * 0.7
+	_alt = lerpf(_alt, _high(to_player.length()) * 0.7, minf(1.0, delta * 0.5))
+	var lift := _alt + sin(t * 1.3) * 0.2
 	var r := maxf(world.floor_radius(position), world.radius) + lift
 	position = position.normalized() * r
 
 
+## (Dec 24) Things that fly really fly: high over the land in wide circles, and higher still when
+## you come close. Now and then they glide down for a moment - or you throw well.
+var _alt := -1.0
+var _swoop_t := 0.0
+
+func _high(d: float) -> float:
+	var h := 3.6 + fposmod(float(absi(hash(species_id)) % 997) * 0.618, 1.0) * 4.6 + size * 3.0
+	if size < 0.09:
+		h *= 0.55
+	if _swoop_t > 0.0 and temper != "shy":
+		h = 1.7 + size
+	elif d < 13.0:
+		h += lerpf(5.0, 0.0, clampf(d / 13.0, 0.0, 1.0)) * (0.5 if _notice() < 0.6 else 1.0)
+	return h
+
+
+func _come_flying(delta: float, pp: Vector3) -> bool:
+	if tame == "":
+		return false
+	var goal := pp + (position - pp).normalized() * (2.0 + size) if tame != "stay" else home
+	var u := position.normalized()
+	var dir := goal - position
+	dir -= u * dir.dot(u)
+	var v := clampf(dir.length() * 1.6, 0.0, 11.0)
+	if dir.length() > 0.3:
+		position += dir.normalized() * v * delta
+		_face(dir, delta * 2.0)
+	moving = clampf(v / 3.0, 0.2, 1.0)
+	_alt = lerpf(_alt, 0.35 + size * 0.25, minf(1.0, delta * 1.4))
+	position = position.normalized() * (world.floor_radius(position) + _alt)
+	return true
+
+
 func _fly(delta: float, pp: Vector3) -> void:
-	var centre := home
-	if (pp - home).length() < 18.0 and bool(sp.get("curious", false)):
-		centre = home.lerp(pp, 0.35)
-	fly_angle += speed / fly_radius * delta
-	var b := SphereTerrain.surface_basis(centre.normalized(), 0.0)
-	var p := centre + (b.x * cos(fly_angle) + b.z * sin(fly_angle) * 0.7) * fly_radius
-	var alt := float(sp.get("fly_alt", 0.8)) + sin(t * 0.7) * 0.25 + size
-	p = p.normalized() * (world.floor_radius(p) + alt)
+	if _alt < 0.0:
+		_alt = _high(99.0)
+	if _come_flying(delta, pp):
+		return
+	var d := position.distance_to(pp)
+	_swoop_t -= delta
+	if _swoop_t < -14.0:
+		_swoop_t = rng.randf_range(2.0, 4.5)
+	# it keeps away from you: the whole circle moves off
+	var hu := home.normalized()
+	var off := home - pp
+	off -= hu * off.dot(hu)
+	if off.length() < 11.0 and temper != "calm":
+		home = world.ground_point(home + (off.normalized() if off.length() > 0.1 else heading) * delta * 2.4 * _notice())
+	var rr := fly_radius * 1.9
+	fly_angle += (1.9 + speed * 1.5) / rr * delta
+	var b := SphereTerrain.surface_basis(home.normalized(), 0.0)
+	var p := home + (b.x * cos(fly_angle) + b.z * sin(fly_angle) * 0.7) * rr
+	_alt = lerpf(_alt, _high(d), minf(1.0, delta * 0.8))
+	p = p.normalized() * (world.floor_radius(p) + _alt + sin(t * 0.7) * 0.35)
 	var dir := p - position
 	position = p
 	if dir.length() > 0.001:
@@ -2117,7 +2594,11 @@ func _swim(delta: float) -> void:
 
 # ---------------------------------------------------------------- ecosystem
 ## Night animals sleep during the day (and day animals at night, if marked so)
+## (Dec 26) ... but it wakes when you run past or come too close - or when it has to run
+var _awake := 0.0
 func _resting() -> bool:
+	if _awake > 0.0:
+		return false
 	if bool(sp.get("night", false)):
 		return world.daylight > 0.6 and loc != "burrow"
 	return false
@@ -2125,6 +2606,16 @@ func _resting() -> bool:
 
 ## Every half second: run from predators, follow the swarm leader, go to food
 func _ecosystem(delta: float, pp: Vector3) -> void:
+	if _awake > 0.0:
+		_awake -= delta
+	elif tame == "" and _resting():
+		var gap := position.distance_to(pp) - size
+		var v := world.player_speed()
+		if state == "flee" or gap < 0.5 or (v > 1.7 and gap < 1.6) or (v > 4.6 and gap < 4.0):
+			_awake = rng.randf_range(20.0, 35.0)
+			idle_mode = ""
+	if tame != "":
+		return                  # (yours: no swarm, no fleeing from predators, no wandering off)
 	check_t -= delta
 	if leader and is_instance_valid(leader):
 		var spot := leader.position + swarm_off.rotated(leader.position.normalized(), t * 0.3)
@@ -2141,6 +2632,8 @@ func _ecosystem(delta: float, pp: Vector3) -> void:
 		var low := world.terrain.height(position.normalized()) < world.water_level + 6.0
 		var danger := world.water != null and world.water.tsunami_count() > 0 and low and world.water.tsunami_eta(position) < 35.0
 		if world.flood and world.flood.busy() and world.flood.depth_at(position) > size * 0.3 and not bool(sp.get("amphibious", false)):
+			danger = true
+		if world.tide_on and state != "flee" and world.tide_r() > world.radius + world.terrain.height(position.normalized()) + size * 0.3:
 			danger = true
 		if danger and state != "flee":
 			_flee_uphill()
@@ -2319,7 +2812,11 @@ func _climb(delta: float, pp: Vector3) -> void:
 ## Rooted organisms: open their feeding crown, close it when something comes close
 func _sessile(delta: float, pp: Vector3) -> void:
 	moving = 0.0
-	position = world.ground_point(home)
+	_gr_t -= delta
+	if _gr_t <= 0.0:
+		_gr_t = 1.0
+		position = world.ground_point(home)
+	shy_k = move_toward(shy_k, 1.0 if position.distance_squared_to(pp) < 12.0 else 0.0, delta * 1.4)
 	var core: Node3D = get_meta("core") if has_meta("core") else null
 	if core:
 		var shy := position.distance_to(pp) < 3.5
@@ -2328,6 +2825,9 @@ func _sessile(delta: float, pp: Vector3) -> void:
 
 
 func _animate(delta: float) -> void:
+	if fauna != null:
+		_animate_fauna(delta)
+		return
 	var walk := t * speed * 7.0
 	for l: Array in legs:
 		var pv: Node3D = l[0]
@@ -2427,6 +2927,72 @@ func _animate(delta: float) -> void:
 		if night > 0.5 and bool(sp.get("signals", false)):
 			signal_flash = maxf(0.0, sin(world.t * 2.0 + float(hash(species_id) % 7))) * 0.6
 		om.scale = Vector3.ONE * float(o[1]) * (1.0 + sin(t * 2.6 + float(o[2])) * 0.15 + signal_flash)
+
+
+## The sculpted animals: the bones move by the model's own list (Fauna.animate), the whole body
+## bobs, hops, breathes and banks here
+func _animate_fauna(delta: float) -> void:
+	var p := position
+	if _last_p != Vector3.ZERO and delta > 0.0:
+		_pace = lerpf(_pace, minf(p.distance_to(_last_p) / delta, 9.0) if not held else 0.8, minf(1.0, delta * 8.0))
+	_last_p = p
+	if plan in ["walker", "xeno", "tripod", "crawler"] or (plan == "hopper" and hop == 0.0):
+		if moving < 0.1 and idle_mode == "":
+			idle_mode = ["look", "graze", "rest"][rng.randi() % 3]
+		elif moving > 0.5:
+			idle_mode = ""
+	Fauna.animate(self, delta)
+	var m := fauna.meta
+	var y := 0.0
+	var pitch := 0.0
+	var roll := 0.0
+	var scl := Vector3.ONE
+	var breath := sin(t * 2.0 + float(get_instance_id() % 7))
+	var how := plan if plan != "xeno" else loc
+	match how:
+		"walker", "tripod", "legs", "radial", "crawl", "crawler", "burrow", "climb":
+			# the body sinks when the legs are spread and rises over the standing leg
+			var lg := float(m.get("leg", 0.0))
+			y = -lg * 0.09 * (1.0 - cos(gait_t * 2.0)) * 0.5 * moving
+			y -= float(m.get("sit" if sits else "lie", 0.0)) * rest_k
+			roll = sin(gait_t) * float(m.get("sway", 0.02)) * moving
+			scl = Vector3(1.0 + breath * 0.008, 1.0 + breath * 0.010, 1.0)
+			if swim_k > 0.0:
+				pitch = -0.06 * swim_k
+		"hopper":
+			var g := world.gravity if world != null else 9.0
+			var k := sin(hop * PI) if hop > 0.0 else 0.0
+			y = k * (1.6 if g < 5.0 else 0.6) * size * 1.4
+			pitch = -cos(hop * PI) * 0.38 if hop > 0.0 else 0.0
+			var sq := 1.0 + (0.018 * breath if hop == 0.0 else -0.05 * cos(hop * TAU))
+			scl = Vector3(1.0 / sqrt(sq), sq, 1.0 / sqrt(sq))
+		"floater", "gasbag", "jelly", "hover":
+			var pu := 1.0 + sin(t * (2.2 if how == "jelly" else 1.4)) * float(m.get("pulse", 0.07))
+			scl = Vector3(pu, 1.0 / pu, pu)
+			bob.rotation.y += delta * float(m.get("spin", 0.12))
+		"flyer", "skimmer", "wing":
+			roll = sin(fly_angle) * 0.28
+			y = sin(t * float(m.get("flap", 8.0)) + 1.5) * size * 0.035
+		"swimmer", "swim":
+			pitch = -cos(leap * PI) * 0.6 if leap >= 0.0 else 0.0
+		"sessile":
+			# (it ducks when you come close)
+			scl = Vector3(1.0 - breath * 0.012 - shy_k * 0.12, 1.0 + breath * 0.02 - shy_k * 0.38, 1.0 - breath * 0.012 - shy_k * 0.12)
+	bob.position.y = y
+	bob.scale = scl
+	bob.rotation.x = pitch
+	bob.rotation.z = roll
+	if rear_k > 0.0 or spring > 0.0 or mad == "go":
+		# (rears up and shakes; a pounce flies through the air; a charge keeps its head low)
+		var bear := species_id in ["moss_bear", "sail_elephant", "drift_hulk", "rockhorn_goat", "basalt_ram"]
+		bob.rotation.x += -rear_k * (0.42 if bear else 0.10) + (0.10 if mad == "go" and spring <= 0.0 else 0.0) - spring * 0.25
+		bob.rotation.z += sin(t * 27.0) * 0.022 * rear_k
+		bob.position.y += spring + rear_k * size * (0.10 if bear else -0.05)
+	if fauna.fur != null and _fur_mi == null:
+		_fur_mi = skel.get_node_or_null("fur") as MeshInstance3D
+
+
+var _fur_mi: MeshInstance3D = null
 
 
 func _animate_xeno(delta: float) -> void:

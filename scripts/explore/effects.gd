@@ -138,9 +138,7 @@ static func _drop_rain(parent: Node, pos: Vector3, up: Vector3, k: float) -> voi
 		var rr := randf_range(0.12, 0.45 + k * 0.9)
 		var land := w.water_radius() * (pos + (b.x * cos(ang) + b.z * sin(ang)) * rr).normalized()
 		var t := randf_range(0.22, 0.6 + k * 0.3)
-		w.get_tree().create_timer(t, false).timeout.connect(func() -> void:
-			if is_instance_valid(w):
-				w.water_wake(land, 0.012 + 0.01 * k, 0.12, 0.2))
+		w.get_tree().create_timer(t, false).timeout.connect(w.water_wake.bind(land, 0.012 + 0.01 * k, 0.12, 0.2))
 
 
 ## A cannon shell exploding under the water: a tall column of water shoots up (10-15 m),
@@ -179,10 +177,8 @@ static func spray(parent: Node, pos: Vector3, up: Vector3, back: Vector3, intens
 ## rising smoke, and a sharp bang. power ~1 (size of the crater in metres / 2).
 static func impact(world: SphereWorld, pos: Vector3, up: Vector3, power: float, rock: Color) -> void:
 	if _fire_sh == null:
-		_fire_sh = Shader.new()
-		_fire_sh.code = FIRE_SHADER
-		_ring_sh = Shader.new()
-		_ring_sh.code = RING_SHADER
+		_fire_sh = ShaderStore.of(FIRE_SHADER)
+		_ring_sh = ShaderStore.of(RING_SHADER)
 	var b := Blast.new()
 	b.world = world
 	b.up = up
@@ -190,8 +186,8 @@ static func impact(world: SphereWorld, pos: Vector3, up: Vector3, power: float, 
 	world.add_child(b)
 	b.global_position = pos
 	b.setup()
-	world.play_sfx("crash", clampf(0.55 + power * 0.2, 0.4, 1.0))
-	world.play_sfx("thud", 1.0)
+	world.play_sfx("boom", clampf(0.55 + power * 0.2, 0.4, 1.0), pos, 14.0)
+	world.play_sfx("thud", 1.0, pos, 10.0)
 	sparks(world, pos + up * 0.1, up, 1.2 * power)
 	_burst(world, pos, up, int(50 * power), 0.7, Vector2(3.0, 8.0) * power, 60.0, 0.05, Color(1.0, 0.9, 0.5, 1.0), Color(1.0, 0.35, 0.05, 0.0), 6.0, true)
 	# rock fragments
@@ -433,10 +429,8 @@ static var _ring_sh: Shader
 ## mushroom cloud, smoke column, burning wreck, secondary blasts, sparks, debris, boom.
 static func explosion(world: SphereWorld, pos: Vector3, up: Vector3) -> void:
 	if _fire_sh == null:
-		_fire_sh = Shader.new()
-		_fire_sh.code = FIRE_SHADER
-		_ring_sh = Shader.new()
-		_ring_sh.code = RING_SHADER
+		_fire_sh = ShaderStore.of(FIRE_SHADER)
+		_ring_sh = ShaderStore.of(RING_SHADER)
 	var b := Boom.new()
 	b.world = world
 	b.up = up
@@ -445,8 +439,9 @@ static func explosion(world: SphereWorld, pos: Vector3, up: Vector3) -> void:
 	b.setup()
 	# sized for the small capsule: the whole blast is drawn at 45 % (fireball ~6 m, cloud ~12 m)
 	b.scale = Vector3.ONE * b.k
-	world.play_sfx("crash", 1.0)
-	world.play_sfx("thunder", 1.0)
+	world.play_sfx("boom", 1.0, pos, 20.0)
+	world.play_sfx("crash", 1.0, pos, 16.0)
+	world.play_sfx("thunder", 0.8, pos, 0.0)
 	sparks(world, pos + up * 0.5, up, 3.0)
 	sparks(world, pos + up * 0.5, up, 2.5)
 	debris(world, pos + up * 0.8, up, 14, world)
@@ -655,7 +650,7 @@ static func shatter(world: SphereWorld, model: Node3D, centre: Vector3, up: Vect
 
 ## Cuts a sphere mesh into 8 shell pieces (one per octant). Returns [[mesh, centre], ...]
 static func _split_octants(mesh: Mesh, xf: Transform3D) -> Array:
-	var arr := mesh.surface_get_arrays(0)
+	var arr := Geo.arrays(mesh, 0)
 	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	var nrm: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
 	var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]

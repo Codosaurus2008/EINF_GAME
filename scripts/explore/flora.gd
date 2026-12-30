@@ -10,13 +10,29 @@ static var _mats := {}
 static var _bark: StandardMaterial3D
 
 
+## (Dec 25) A small group of real mushrooms for the ground: h metres high (the lightest model)
+static func _tuft(kinds: Array, rng: RandomNumberGenerator, glow: Color, h: float) -> ArrayMesh:
+	var k := str(kinds[rng.randi() % kinds.size()])
+	var src: ArrayMesh = Fungi.grown(k, rng.randi() % 16, 0).get_meta("far")
+	var arr := Geo.arrays(src, 0)
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var s := h * rng.randf_range(0.8, 1.2)
+	for i in v.size():
+		v[i] *= s
+	arr[Mesh.ARRAY_VERTEX] = v
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	m.surface_set_material(0, Fungi.skin(k, glow))
+	return m
+
+
 # ================================================================== textures
 ## kind: leaf, blade, frond, flower. Base of the plant at the bottom of the picture.
 static func texture(kind: String) -> Texture2D:
 	if _tex.has(kind):
 		return _tex[kind]
 	var w := 64 if kind in ["blade", "shard", "straw"] else 128
-	var h := 128 if kind in ["flower", "crust", "lily"] else 256
+	var h := 128 if kind in ["flower", "crust", "lily", "crack"] else 256
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	for y in h:
@@ -26,11 +42,15 @@ static func texture(kind: String) -> Texture2D:
 			var c := _pixel(kind, u, v)
 			if c.a > 0.0:
 				img.set_pixel(x, y, c)
+	img.fix_alpha_edges()                 # (no black rim round leaves and blades)
 	img.generate_mipmaps()
 	var t := ImageTexture.create_from_image(img)
 	_tex[kind] = t
 	return t
 
+
+static var _crack_p: Array[Vector2] = []
+static var _crust_n: FastNoiseLite = null
 
 static func _pixel(kind: String, u: float, v: float) -> Color:
 	var t := 1.0 - v                    # 0 at the base, 1 at the tip
@@ -98,13 +118,47 @@ static func _pixel(kind: String, u: float, v: float) -> Color:
 				return Color(0, 0, 0, 0)
 			return Color(1, 1, 1).darkened(r * 0.5).lerp(Color(1.0, 0.9, 0.95), 0.3)
 		"crust":
-			# lichen / moss patch lying on the ground: blotchy, with darker spots
+			# lichen / moss / salt lying on the ground: (Dec 25) grown together out of spots, thin and
+			# broken up towards the edge, a paler young rim, darker old middle
+			if _crust_n == null:
+				_crust_n = FastNoiseLite.new()
+				_crust_n.seed = 9
+				_crust_n.frequency = 1.0
+				_crust_n.fractal_octaves = 3
 			var q := Vector2(u - 0.5, v - 0.5) * 2.0
-			var wob := 0.75 + 0.15 * sin(atan2(q.y, q.x) * 5.0 + 1.3) + 0.1 * sin(atan2(q.y, q.x) * 11.0)
-			if q.length() > wob:
+			var n1 := _crust_n.get_noise_2d(q.x * 2.1, q.y * 2.1)
+			var n2 := _crust_n.get_noise_2d(q.x * 8.0 + 30.0, q.y * 8.0)
+			var dens := 0.60 - q.length() + n1 * 0.62 + n2 * 0.55
+			if dens < 0.0 or q.length() > 0.97:
 				return Color(0, 0, 0, 0)
-			var spot := absf(sin(u * 37.0) * sin(v * 29.0))
-			return Color(0.75, 0.78, 0.7).darkened(0.25 * spot + 0.2 * q.length())
+			var cb := Color(0.75, 0.78, 0.7) * (0.74 + 0.55 * n2 + 0.22 * (1.0 - smoothstep(0.0, 0.22, dens)) - 0.18 * smoothstep(0.35, 0.8, dens))
+			cb.a = 1.0
+			return cb
+		"crack":
+			# (Dec 25) a net of cracks with lava deep down: white hot in the middle, dark burnt rims
+			if _crack_p.is_empty():
+				var cr := RandomNumberGenerator.new()
+				cr.seed = 41
+				for i in 15:
+					_crack_p.append(Vector2(cr.randf_range(-1.1, 1.1), cr.randf_range(-1.1, 1.1)))
+			var cq := Vector2(u - 0.5, v - 0.5) * 2.0
+			cq += Vector2(sin(cq.y * 9.0 + 1.0), sin(cq.x * 8.0)) * 0.05
+			var f1 := 9.0
+			var f2 := 9.0
+			for cp in _crack_p:
+				var cd := cq.distance_to(cp)
+				if cd < f1:
+					f2 = f1
+					f1 = cd
+				elif cd < f2:
+					f2 = cd
+			var fade := 1.0 - smoothstep(0.45, 0.98, cq.length() * (1.0 + 0.16 * sin(atan2(cq.y, cq.x) * 5.0 + 0.7)))
+			var cw := 0.115 * fade
+			var gap := f2 - f1
+			if gap > cw * 1.7 or fade < 0.06:
+				return Color(0, 0, 0, 0)
+			var heat := 1.0 - smoothstep(0.10, 0.85, gap / maxf(cw, 0.001))
+			return Color(0.02, 0.015, 0.012).lerp(Color(1.0, 0.86, 0.62), heat * lerpf(0.55, 1.0, fade))
 		"shard":
 			# thin crystal blade, bright edges
 			var half3 := 0.45 * (1.0 - t) + 0.02
@@ -115,10 +169,32 @@ static func _pixel(kind: String, u: float, v: float) -> Color:
 	return Color(0, 0, 0, 0)
 
 
+## (Dec 23) leaves rendered from real leaf shapes (art/nature): colour, bumps, light shining through
+const LEAF_PICS := {"leaf": "twig", "frond": "palm", "twig": "twig", "twig2": "twig2", "tropic": "tropic", "palm": "palm", "fern": "fern",
+	"acacia": "acacia", "bigleaf": "bigleaf", "monstera": "monstera"}
+
+
 static func foliage_mat(kind: String, tint: Color, sway: float, glow := Color.BLACK) -> ShaderMaterial:
 	var key := "%s|%s|%.2f|%s" % [kind, tint.to_html(), sway, glow.to_html()]
 	if not _mats.has(key):
-		_mats[key] = ExploreShaders.material("foliage", {"tex": texture(kind), "tint": tint, "sway": sway, "glow": glow})
+		var p := {"sway": sway, "glow": glow}
+		if LEAF_PICS.has(kind) and Looks.tex(str(LEAF_PICS[kind]) + "_a") != null:
+			p["tex"] = Looks.tex(str(LEAF_PICS[kind]) + "_a")
+			p["ntex"] = Looks.tex(str(LEAF_PICS[kind]) + "_n")
+			p["has_n"] = 1.0
+			var hi := maxf(tint.r, maxf(tint.g, tint.b))
+			var lo := minf(tint.r, minf(tint.g, tint.b))
+			if lo > 0.55:
+				p["tint"] = tint                                  # a light tint over the leaf's own green
+			elif tint.g > tint.r * 1.06 and tint.g > tint.b * 1.06:
+				p["tint"] = Color(1, 1, 1).lerp(Color(tint.r / hi, 1.0, tint.b / hi), 0.35) * 1.05     # green plants stay green
+			else:
+				p["tint"] = tint
+				p["recolor"] = 1.0                                # ice, fungus, ash: only the leaf's light and dark
+		else:
+			p["tex"] = texture(kind)
+			p["tint"] = tint
+		_mats[key] = ExploreShaders.material("foliage", p)
 	return _mats[key]
 
 
@@ -175,6 +251,46 @@ class Cards:
 		cols.append_array(PackedColorArray([col, col, col, col]))
 		idx.append_array(PackedInt32Array([i, i + 1, i + 2, i, i + 2, i + 3]))
 
+	## A long leaf or frond as one bent strip (one picture over its whole length): it rises along
+	## `dir`, arches over and hangs. droop: how much it bends down over its length (radians)
+	func arch(base: Vector3, dir: Vector3, w: float, l: float, droop: float, segs := 5, fold := 0.25, col := Color.WHITE, roll := 0.0) -> void:
+		var d := dir.normalized()
+		var side := d.cross(Vector3.UP)
+		if side.length() < 0.05:
+			side = Vector3.RIGHT
+		side = side.normalized().rotated(d, roll)
+		var p := base
+		var first := verts.size()
+		for k in segs + 1:
+			var t := k / float(segs)
+			var n := side.cross(d).normalized()
+			var lift := n * w * 0.5 * fold
+			var y := 1.0 - t
+			verts.append_array(PackedVector3Array([p - side * w * 0.5 + lift, p, p + side * w * 0.5 + lift]))
+			norms.append_array(PackedVector3Array([(n + side * fold).normalized(), n, (n - side * fold).normalized()]))
+			uvs.append_array(PackedVector2Array([Vector2(0, y), Vector2(0.5, y), Vector2(1, y)]))
+			var c := col * lerpf(0.72, 1.06, t)
+			cols.append_array(PackedColorArray([c, c, c]))
+			if k < segs:
+				p += d * l / segs
+				d = d.rotated(side, -droop / segs)
+		for k in segs:
+			var i := first + k * 3
+			idx.append_array(PackedInt32Array([i, i + 1, i + 3, i + 1, i + 4, i + 3, i + 1, i + 2, i + 4, i + 2, i + 5, i + 4]))
+
+	## The leaves added since `from` belong to one round crown: lit softly from outside, darker
+	## towards its middle (squash: < 1 for flat crowns)
+	func puff(from: int, centre: Vector3, r: float, squash := 1.0, dark := 0.42) -> void:
+		for i in range(from, verts.size()):
+			var o := verts[i] - centre
+			var q := Vector3(o.x, o.y / squash, o.z)
+			var k := clampf(q.length() / maxf(r, 0.01), 0.0, 1.0)
+			norms[i] = (norms[i] * 0.25 + (q + Vector3(0, r * 0.25, 0)).normalized()).normalized()
+			var up := clampf(0.5 + 0.5 * q.y / maxf(r, 0.01), 0.0, 1.0)
+			var c := cols[i] * lerpf(dark, 1.0, k * k * 0.75 + up * 0.25)
+			c.a = 1.0
+			cols[i] = c
+
 	func mesh(mat: Material) -> ArrayMesh:
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
@@ -187,6 +303,7 @@ class Cards:
 		if verts.size() > 0:
 			m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 			m.surface_set_material(0, mat)
+			Geo.keep(m, arr)
 		return m
 
 
@@ -222,21 +339,20 @@ static func grass_mesh(rng: RandomNumberGenerator, tint: Color) -> ArrayMesh:
 ## (Dec 18) A wide, low turf: ~34 short blades spread over about a metre, leaning every way -
 ## laid edge to edge (the "turf" ground kind, close to you) they hide the bare ground completely
 static func turf_mesh(rng: RandomNumberGenerator, tint: Color) -> ArrayMesh:
+	# (Dec 21: lighter - 20 wider blades of one card each, 40 triangles instead of 136; the turf
+	# was most of the ground's triangles)
 	var c := Cards.new()
 	var greens: Array = [Color(0.5, 0.8, 0.45), Color(0.62, 0.9, 0.5), Color(0.45, 0.75, 0.5), Color(0.75, 0.9, 0.5), Color(0.4, 0.62, 0.36)]
-	for i in rng.randi_range(30, 38):
+	for i in rng.randi_range(18, 22):
 		var a := rng.randf() * TAU
 		var out := Vector3(cos(a), 0, sin(a))
-		var h := rng.randf_range(0.1, 0.26)
-		var lean := rng.randf_range(0.15, 0.7)
-		var up1 := (Vector3.UP + out * lean * 0.5).normalized()
-		var up2 := (Vector3.UP + out * lean * 1.5).normalized()
-		# spread over the whole disc (more towards the rim: no bald ring between turfs)
+		var h := rng.randf_range(0.12, 0.26)
+		var lean := rng.randf_range(0.2, 0.8)
+		var up1 := (Vector3.UP + out * lean).normalized()
 		var base := out * sqrt(rng.randf()) * 0.5
-		var w := rng.randf_range(0.04, 0.08)
+		var w := rng.randf_range(0.07, 0.12)
 		var col: Color = greens[rng.randi() % greens.size()] * rng.randf_range(0.85, 1.1)
-		c.add(base, up1, out.cross(Vector3.UP), w, h * 0.55, col)
-		c.add(base + up1 * h * 0.55, up2, out.cross(Vector3.UP), w * 0.7, h * 0.5, col.lightened(0.05))
+		c.add(base, up1, out.cross(Vector3.UP), w, h, col)
 	return c.mesh(foliage_mat("blade", tint, 0.14))
 
 
@@ -336,20 +452,20 @@ static func palm_tree(rng: RandomNumberGenerator, leaf_tint: Color) -> Array:
 		_limb(n, pts[i + 1] - Vector3(0, 0.12, 0), pts[i + 1] + Vector3(0, 0.05, 0), r0 * lerpf(0.98, 0.72, k0), r0 * lerpf(1.0, 0.74, k0), ring, 8)
 	var top: Vector3 = pts[segs]
 	var fronds := Cards.new()
-	for i in rng.randi_range(11, 15):
-		var a := TAU * i / 13.0 + rng.randf_range(-0.2, 0.2)
+	var nf := rng.randi_range(15, 20)
+	for i in nf:
+		var a := i * 2.39996 + rng.randf_range(-0.15, 0.15)
 		var out := Vector3(cos(a), 0, sin(a))
-		var rise := rng.randf_range(0.2, 0.9)
-		var l := rng.randf_range(6.0, 9.0)
-		var p := top
-		var dir := (out + Vector3.UP * rise).normalized()
-		for k in 4:
-			var piece := l / 4.0
-			fronds.add(p, dir, out.cross(Vector3.UP), rng.randf_range(2.2, 2.8) * (1.0 - k * 0.15), piece * 1.15, _shade(rng, 0.2))
-			p += dir * piece
-			dir = (dir + Vector3.DOWN * 0.45).normalized()
+		var age := i / float(nf)                       # young ones stand up, old ones hang
+		var l := rng.randf_range(7.0, 9.5) * lerpf(0.8, 1.0, age)
+		fronds.arch(top + out * r0 * 0.4, (out + Vector3.UP * lerpf(2.0, 0.15, age)).normalized(), l * 0.36, l, lerpf(1.0, 1.75, age) * rng.randf_range(0.85, 1.15), 7, 0.42, _shade(rng, 0.16) * lerpf(1.05, 0.82, age))
+	# a few dry ones hang down the trunk
+	for i in 4:
+		var a := rng.randf() * TAU
+		var out := Vector3(cos(a), 0, sin(a))
+		fronds.arch(top - Vector3(0, 0.3, 0), (out + Vector3.UP * -0.4).normalized(), 2.0, rng.randf_range(4.0, 5.5), 1.15, 5, 0.5, Color(1.5, 1.05, 0.62) * rng.randf_range(0.7, 0.95))
 	var fm := MeshInstance3D.new()
-	fm.mesh = fronds.mesh(foliage_mat("frond", leaf_tint, 0.18))
+	fm.mesh = fronds.mesh(foliage_mat("palm", leaf_tint, 0.18))
 	n.add_child(fm)
 	# fruit clusters hanging under the crown
 	for i in rng.randi_range(0, 3):
@@ -366,18 +482,15 @@ static func tree_fern(rng: RandomNumberGenerator, leaf_tint: Color) -> Array:
 	_limb(n, Vector3.ZERO, Vector3(rng.randf_range(-0.5, 0.5), h, rng.randf_range(-0.5, 0.5)), r0 * 0.8, r0 * 1.2, bark_tinted(Color("#3a2e24")), 7)
 	var top := Vector3(0, h, 0)
 	var fr := Cards.new()
-	for i in rng.randi_range(12, 18):
-		var a := rng.randf() * TAU
+	var nf := rng.randi_range(16, 22)
+	for i in nf:
+		var a := i * 2.39996 + rng.randf_range(-0.2, 0.2)
 		var out := Vector3(cos(a), 0, sin(a))
-		var dir := (out + Vector3.UP * rng.randf_range(0.3, 1.0)).normalized()
-		var p := top
-		var l := rng.randf_range(3.0, 4.5)
-		for k in 3:
-			fr.add(p, dir, out.cross(Vector3.UP), 1.3 - k * 0.25, l / 3.0 * 1.15, _shade(rng, 0.2))
-			p += dir * l / 3.0
-			dir = (dir + Vector3.DOWN * 0.5).normalized()
+		var age := i / float(nf)
+		var l := rng.randf_range(3.4, 5.0)
+		fr.arch(top + out * 0.12, (out + Vector3.UP * lerpf(1.8, 0.25, age)).normalized(), l * 0.44, l, lerpf(1.1, 1.7, age), 6, 0.2, _shade(rng, 0.16) * lerpf(1.1, 0.85, age))
 	var fm := MeshInstance3D.new()
-	fm.mesh = fr.mesh(foliage_mat("frond", leaf_tint * Color(0.9, 1.05, 0.85), 0.15))
+	fm.mesh = fr.mesh(foliage_mat("fern", leaf_tint * Color(0.95, 1.05, 0.9), 0.15))
 	n.add_child(fm)
 	return [n, r0]
 
@@ -385,15 +498,14 @@ static func tree_fern(rng: RandomNumberGenerator, leaf_tint: Color) -> Array:
 ## Big glossy lance leaves in a rosette (tropical undergrowth)
 static func bigleaf_mesh(rng: RandomNumberGenerator, tint: Color) -> ArrayMesh:
 	var c := Cards.new()
-	for i in rng.randi_range(7, 12):
-		var a := rng.randf() * TAU
+	var mon := rng.randf() < 0.45
+	var nl := rng.randi_range(7, 11)
+	for i in nl:
+		var a := i * 2.39996 + rng.randf() * 0.3
 		var out := Vector3(cos(a), 0, sin(a))
-		var dir := (out * rng.randf_range(0.5, 1.0) + Vector3.UP * rng.randf_range(0.6, 1.2)).normalized()
-		var l := rng.randf_range(0.6, 1.1)
-		c.add(Vector3.ZERO, dir, out.cross(Vector3.UP), rng.randf_range(0.28, 0.4), l * 0.55, _shade(rng, 0.15))
-		var d2 := (dir + Vector3.DOWN * 0.5).normalized()
-		c.add(dir * l * 0.53, d2, out.cross(Vector3.UP), rng.randf_range(0.26, 0.36), l * 0.5, _shade(rng, 0.15))
-	return c.mesh(foliage_mat("leaf", tint, 0.1))
+		var l := rng.randf_range(0.7, 1.15)
+		c.arch(out * 0.03, (out * rng.randf_range(0.5, 1.0) + Vector3.UP * rng.randf_range(0.9, 1.6)).normalized(), l * (0.85 if mon else 0.42), l, rng.randf_range(0.9, 1.7), 5, 0.3, _shade(rng, 0.15))
+	return c.mesh(foliage_mat("monstera" if mon else "bigleaf", tint, 0.1))
 
 
 ## Acacia: the flat-topped tree of the savanna. A short leaning trunk forks into a few zig-zag
@@ -434,7 +546,8 @@ static func acacia(rng: RandomNumberGenerator, leaf_tint: Color, young := false)
 	for pd: Array in pads:
 		var centre: Vector3 = pd[0]
 		var pr := float(pd[1])
-		var count := int(pr * pr * 4.2) + 12
+		var count := int(pr * pr * 1.5) + 9
+		var from := leaves.verts.size()
 		for j in count:
 			var rr := sqrt(rng.randf()) * pr
 			var a2 := rng.randf() * TAU
@@ -447,9 +560,10 @@ static func acacia(rng: RandomNumberGenerator, leaf_tint: Color, young := false)
 			var side := Vector3(-sin(b), 0, cos(b))
 			# darker underneath (shade), lit on top
 			var col := _shade(rng, 0.18) * (0.7 if p.y < centre.y - h * 0.012 else 1.0)
-			leaves.add(p - dir * 0.7, dir, side, rng.randf_range(1.2, 1.9), rng.randf_range(1.6, 2.5), col)
+			leaves.add(p - dir * 1.2, dir, side, rng.randf_range(2.6, 3.6), rng.randf_range(2.8, 3.8), col)
+		leaves.puff(from, centre - Vector3(0, pr * 0.15, 0), pr, 0.35, 0.6)
 	var lm := MeshInstance3D.new()
-	lm.mesh = leaves.mesh(foliage_mat("frond", leaf_tint, 0.05))
+	lm.mesh = leaves.mesh(foliage_mat("acacia", leaf_tint, 0.05))
 	n.add_child(lm)
 	return [n, r0]
 
@@ -488,18 +602,14 @@ static func litter_mesh(rng: RandomNumberGenerator, kind: String, tint: Color) -
 ## Fern: arched fronds made of two bent cards each
 static func fern_mesh(rng: RandomNumberGenerator, tint: Color) -> ArrayMesh:
 	var c := Cards.new()
-	var n := rng.randi_range(6, 10)
+	var n := rng.randi_range(9, 14)
 	for i in n:
-		var a := TAU * i / n + rng.randf() * 0.4
+		var a := i * 2.39996 + rng.randf() * 0.3
 		var out := Vector3(cos(a), 0, sin(a))
-		var side := out.cross(Vector3.UP)
-		var l := rng.randf_range(0.6, 1.1)
-		var up1 := (Vector3.UP * 1.0 + out * 0.8).normalized()
-		var p1 := up1 * l * 0.55
-		c.add(Vector3.ZERO, up1, side, 0.42, l * 0.55, _shade(rng))
-		var up2 := (Vector3.UP * 0.1 + out * 1.0).normalized()
-		c.add(p1, up2, side, 0.42, l * 0.6, _shade(rng))
-	return c.mesh(foliage_mat("frond", tint, 0.09))
+		var age := i / float(n)
+		var l := rng.randf_range(0.75, 1.2)
+		c.arch(out * 0.03, (out + Vector3.UP * lerpf(2.6, 0.7, age)).normalized(), l * 0.44, l, lerpf(1.0, 1.55, age), 5, 0.18, _shade(rng) * lerpf(1.1, 0.8, age))
+	return c.mesh(foliage_mat("fern", tint, 0.09))
 
 
 ## Small flowering plant (crossed flower cards on a short stem)
@@ -517,7 +627,7 @@ static func flower_mesh(rng: RandomNumberGenerator, petal: Color) -> ArrayMesh:
 	fl.add(Vector3(0, h * 0.9, -0.16), Vector3(0, 0, 1), Vector3(1, 0, 0), 0.32, 0.32)
 	var fm := fl.mesh(foliage_mat("flower", petal, 0.05, petal * 0.15))
 	# merge the second surface into the first mesh
-	var arr := fm.surface_get_arrays(0)
+	var arr := Geo.arrays(fm, 0)
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	m.surface_set_material(1, fm.surface_get_material(0))
 	return m
@@ -526,15 +636,17 @@ static func flower_mesh(rng: RandomNumberGenerator, petal: Color) -> ArrayMesh:
 ## Leafy bush: leaves around a rounded volume
 static func shrub_mesh(rng: RandomNumberGenerator, tint: Color) -> ArrayMesh:
 	var c := Cards.new()
-	var r := rng.randf_range(0.6, 1.1)
-	for i in 34:
-		var d := _rand_dir(rng)
-		d.y = absf(d.y) * 0.8 + 0.1
-		d = d.normalized()
-		var p := Vector3(0, r * 0.7, 0) + d * r * rng.randf_range(0.3, 0.9)
-		var up := (d + Vector3.UP * 0.5).normalized()
-		c.add(p - up * 0.3, up, up.cross(_rand_dir(rng)), rng.randf_range(0.35, 0.55), rng.randf_range(0.6, 0.9), _shade(rng))
-	return c.mesh(foliage_mat("leaf", tint, 0.06))
+	var r := rng.randf_range(0.6, 1.0)
+	var mid := Vector3(0, r * 0.62, 0)
+	for i in 17:
+		var y := 1.0 - 1.25 * (i + 0.5) / 17.0
+		var a := i * 2.39996
+		var d := Vector3(cos(a) * sqrt(1.0 - y * y), y, sin(a) * sqrt(1.0 - y * y))
+		var up := (d + Vector3.UP * 0.35 + _rand_dir(rng) * 0.25).normalized()
+		var sz := r * rng.randf_range(0.85, 1.15)
+		c.add(mid + d * r * 0.25 - up * sz * 0.25, up, up.cross(_rand_dir(rng)), sz, sz, _shade(rng))
+	c.puff(0, mid, r * 1.05)
+	return c.mesh(foliage_mat("twig2" if rng.randf() < 0.6 else "twig", tint, 0.06))
 
 
 # ================================================================== instanced ground cover
@@ -633,13 +745,16 @@ static func jungle_tree(rng: RandomNumberGenerator, leaf_tint: Color) -> Array:
 		tops.append(end)
 	for tp: Vector3 in tops:
 		var cr := rng.randf_range(3.5, 5.5)
-		# several flat layers of leaves: the umbrella
-		for j in 80:
-			var d := _rand_dir(rng)
-			d.y = d.y * 0.25 + 0.1
-			var p := tp + d * cr * rng.randf_range(0.3, 1.0)
-			var up := (d * 0.6 + Vector3.UP).normalized()
-			leaves.add(p - up * 0.3, up, up.cross(_rand_dir(rng)), rng.randf_range(0.9, 1.4), rng.randf_range(1.3, 2.2), _shade(rng, 0.2))
+		# clusters of leafy twigs all over the crown, lit from outside
+		var from := leaves.verts.size()
+		for j in 30:
+			var y := 1.0 - 1.35 * (j + 0.5) / 30.0
+			var a := j * 2.39996 + rng.randf() * 0.4
+			var d := Vector3(cos(a) * sqrt(maxf(0.0, 1.0 - y * y)), y * 0.42, sin(a) * sqrt(maxf(0.0, 1.0 - y * y)))
+			var up := (d + Vector3.UP * 0.25 + _rand_dir(rng) * 0.3).normalized()
+			var sz := cr * rng.randf_range(0.62, 0.85)
+			leaves.add(tp + d * cr * 0.62 - up * sz * 0.3, up, up.cross(_rand_dir(rng)), sz, sz, _shade(rng, 0.2))
+		leaves.puff(from, tp, cr, 0.5)
 	# lianas: woody ropes from the crown, sagging, down to the ground (some loop back up)
 	for v in rng.randi_range(2, 4):
 		var tp2: Vector3 = tops[rng.randi() % tops.size()]
@@ -656,9 +771,10 @@ static func jungle_tree(rng: RandomNumberGenerator, leaf_tint: Color) -> Array:
 			# a few leaves along it
 			if q % 2 == 0:
 				var sd := Vector3(cos(a3 + q), 0, sin(a3 + q))
-				leaves.add(pq, (sd + Vector3.DOWN * 0.4).normalized(), sd.cross(Vector3.UP), 0.4, 0.6, _shade(rng))
+				leaves.add(pq, (sd + Vector3.DOWN * 0.4).normalized(), sd.cross(Vector3.UP), 1.0, 1.1, _shade(rng))
 			prev = pq
 	# epiphytes: bromeliad rosettes and small ferns on the branches and the upper trunk
+	var epi := Cards.new()
 	for e in rng.randi_range(5, 9):
 		var on_trunk := rng.randf() < 0.4
 		var ep: Vector3
@@ -669,12 +785,15 @@ static func jungle_tree(rng: RandomNumberGenerator, leaf_tint: Color) -> Array:
 		else:
 			ep = tops[rng.randi() % tops.size()] + Vector3(rng.randf_range(-1, 1), -0.5, rng.randf_range(-1, 1))
 		var rs := rng.randf_range(0.25, 0.5)
-		for l in 7:
-			var a5 := TAU * l / 7.0 + rng.randf() * 0.3
+		for l in 9:
+			var a5 := l * 2.39996
 			var sd2 := Vector3(cos(a5), 0, sin(a5))
-			leaves.add(ep, (sd2 + Vector3.UP * 1.3).normalized(), sd2.cross(Vector3.UP), rs * 0.35, rs, Color(0.85, 1.0, 0.75) * _shade(rng, 0.15))
+			epi.arch(ep, (sd2 + Vector3.UP * lerpf(1.6, 0.4, l / 9.0)).normalized(), rs * 1.1, rs * 2.6, 1.5, 4, 0.2, _shade(rng, 0.15))
+	var em := MeshInstance3D.new()
+	em.mesh = epi.mesh(foliage_mat("fern", leaf_tint, 0.1))
+	n.add_child(em)
 	var lm := MeshInstance3D.new()
-	lm.mesh = leaves.mesh(foliage_mat("leaf", leaf_tint, 0.1))
+	lm.mesh = leaves.mesh(foliage_mat("tropic" if rng.randf() < 0.55 else "twig2", leaf_tint, 0.1))
 	n.add_child(lm)
 	return [n, r0]
 
@@ -727,11 +846,7 @@ static func mist_patch(mat: ShaderMaterial, size: float) -> MeshInstance3D:
 ## Merges several primitive meshes (each with its own place) into one surface
 static func _merge(parts: Array) -> Array:
 	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for p: Array in parts:
-		var m: Mesh = p[0]
-		var xf: Transform3D = p[1]
-		st.append_from(m, 0, xf)
+	st.create_from_arrays(Geo.merge(parts))
 	st.generate_tangents()
 	return st.commit_to_arrays()
 
@@ -775,6 +890,40 @@ static func _blades(rng: RandomNumberGenerator, kind: String, tint: Color, count
 
 
 ## Small stones (real rock shapes) lying together
+static var _ember: ImageTexture = null
+
+## A net of thin bright cracks on black that repeats without a seam
+static func _ember_tex() -> ImageTexture:
+	if _ember != null:
+		return _ember
+	var r := RandomNumberGenerator.new()
+	r.seed = 12
+	var pts: Array[Vector2] = []
+	for i in 9:
+		var p := Vector2(r.randf(), r.randf())
+		for dx in [-1.0, 0.0, 1.0]:
+			for dy in [-1.0, 0.0, 1.0]:
+				pts.append(p + Vector2(dx, dy))
+	var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+	for y in 64:
+		for x in 64:
+			var q := Vector2((x + 0.5) / 64.0, (y + 0.5) / 64.0)
+			var a := 9.0
+			var b := 9.0
+			for p2 in pts:
+				var d := q.distance_squared_to(p2)
+				if d < a:
+					b = a
+					a = d
+				elif d < b:
+					b = d
+			var k := 1.0 - smoothstep(0.0, 0.11, sqrt(b) - sqrt(a))
+			img.set_pixel(x, y, Color(1, 1, 1) * k * k)
+	img.generate_mipmaps()
+	_ember = ImageTexture.create_from_image(img)
+	return _ember
+
+
 static func _gravel(rng: RandomNumberGenerator, col: Color, count: int, size: Vector2, rough := 0.95, metal := 0.0, glow := Color.BLACK) -> ArrayMesh:
 	var parts: Array = []
 	for i in count:
@@ -784,9 +933,13 @@ static func _gravel(rng: RandomNumberGenerator, col: Color, count: int, size: Ve
 	var mat: Material = WorldProps.rock_mat(col, rough, metal)
 	if glow != Color.BLACK:
 		var gm := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+		# (Dec 25) cinders: burnt outside, the glow is down in the cracks
 		gm.emission_enabled = true
 		gm.emission = glow
-		gm.emission_energy_multiplier = 1.2
+		gm.emission_texture = _ember_tex()
+		gm.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+		gm.emission_energy_multiplier = 3.2
+		gm.uv1_scale = Vector3.ONE * 4.0
 		mat = gm
 	return _groups([[parts, mat]])
 
@@ -795,7 +948,7 @@ static func _gravel(rng: RandomNumberGenerator, col: Color, count: int, size: Ve
 ## Adds the (first) surface of `other` as a new surface of m (keeps its material)
 static func _add_surface(m: ArrayMesh, other: Mesh) -> ArrayMesh:
 	for i in other.get_surface_count():
-		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, other.surface_get_arrays(i))
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, Geo.arrays(other, i))
 		m.surface_set_material(m.get_surface_count() - 1, other.surface_get_material(i))
 	return m
 
@@ -828,20 +981,13 @@ static func cover(kind: String, rng: RandomNumberGenerator, tint: Color) -> Arra
 		"frost_fern": return [_blades(rng, "shard", tint, 8, Vector2(0.3, 0.7), 0.12, 0.6, 0.03, Color(0.45, 0.35, 0.95) * 0.35), "land", Vector2(1.0, 1.0)]
 		"snow_patch": return [_flat_cards(rng, "crust", Color(1.25, 1.3, 1.4), 6, Vector2(0.35, 0.8)), "land", Vector2(1.0, 1.0)]
 		"salt_crust": return [_flat_cards(rng, "crust", Color(1.3, 1.25, 1.15), 6, Vector2(0.3, 0.7)), "land", Vector2(1.0, 1.0)]
-		"lava_crack": return [_flat_cards(rng, "crust", Color(0.25, 0.1, 0.06), 5, Vector2(0.3, 0.7), Color(1.0, 0.35, 0.05) * 0.9), "land", Vector2(1.0, 1.0)]
+		"lava_crack": return [_flat_cards(rng, "crack", Color(0.5, 0.32, 0.25), 4, Vector2(0.6, 1.15), Color(1.0, 0.33, 0.05) * 1.1), "land", Vector2(1.0, 1.0)]
 		"ember_plant": return [_blades(rng, "blade", Color(0.45, 0.16, 0.1), 7, Vector2(0.2, 0.5), 0.08, 0.5, 0.05, Color(1.0, 0.4, 0.1) * 0.5), "land", Vector2(1.0, 1.0)]
 		"seagrass": return [_blades(rng, "blade", tint, 12, Vector2(0.4, 1.2), 0.06, 0.25, 0.35), "water", Vector2(1.0, 1.0)]
-		"spore_puffs": return [_bulbs(rng, rng.randi_range(4, 8), Vector2(0.1, 0.35), 0.05, tint, tint * 0.9), "land", Vector2(1.0, 1.0)]
+		"spore_puffs":
+			return [_tuft(["puff", "star"], rng, tint, 0.34), "land", Vector2(1.0, 1.0)]
 		"bell_mushrooms":
-			var st2: Array = []
-			var cp2: Array = []
-			for i in rng.randi_range(3, 6):
-				var hh3 := rng.randf_range(0.2, 0.6)
-				var p3 := Vector3(rng.randf_range(-0.35, 0.35), 0, rng.randf_range(-0.35, 0.35))
-				st2.append([WorldProps.cyl(0.02, 0.035, hh3, 6), _xf(p3 + Vector3(0, hh3 * 0.5, 0), Vector3.ZERO, Vector3.ONE)])
-				var cr3 := hh3 * rng.randf_range(0.25, 0.4)
-				cp2.append([WorldProps.sphere(1.0, 10, 6, true), _xf(p3 + Vector3(0, hh3 - cr3 * 0.3, 0), Vector3.ZERO, Vector3(cr3, cr3 * 1.5, cr3))])
-			return [_groups([[st2, WorldProps.std(Color("#e8dcc8"), 0.8)], [cp2, ExploreShaders.nature(tint, tint * 0.5, 0.8, 0.0, 0.3, 0.45)]]), "land", Vector2(1.0, 1.0)]
+			return [_tuft(["inkcap", "amethyst"], rng, tint, 0.55), "land", Vector2(1.0, 1.0)]
 		"sun_dish": return [flower_mesh(rng, Color("#ffd24a")), "land", Vector2(1.0, 1.0)]
 		"flowers": return [flower_mesh(rng, tint), "land", Vector2(1.0, 1.0)]
 		"grass": return [grass_mesh(rng, tint), "land", Vector2(0.8, 1.5)]
@@ -887,23 +1033,15 @@ static func cover(kind: String, rng: RandomNumberGenerator, tint: Color) -> Arra
 			var parts2: Array = []
 			for i in rng.randi_range(3, 6):
 				var hh := rng.randf_range(0.2, 0.7)
-				parts2.append([WorldProps.cyl(0.0, hh * 0.18, hh, 6), _xf(Vector3(rng.randf_range(-0.4, 0.4), hh * 0.4, rng.randf_range(-0.4, 0.4)),
+				parts2.append([CMesh.crystal(hh, hh * 0.13, 6), _xf(Vector3(rng.randf_range(-0.3, 0.3), -0.04, rng.randf_range(-0.3, 0.3)),
 					Vector3(rng.randf_range(-0.5, 0.5), rng.randf(), rng.randf_range(-0.5, 0.5)), Vector3.ONE)])
 			var cm: Material = WorldProps.std(Color("#bfe6ff"), 0.05, 0.2, Color("#4f9fff"), 0.5, 0.85)
 			if kind == "spark_crystal":
-				cm = ExploreShaders.nature(Color("#4a3f8a"), [Color("#9ff3ff"), Color("#fff36b"), Color("#c48bff")][rng.randi() % 3], 1.8, 0.0, 0.9, 0.15, 0.3)
+				# (a clear dark stone with a light deep inside, not a white cut-out)
+				cm = ExploreShaders.nature(Color("#4a3f8a"), [Color("#2f9fd0"), Color("#c79020"), Color("#7a45d0")][rng.randi() % 3], 0.6, 0.0, 0.9, 0.12, 0.35)
 			return [_groups([[parts2, cm]]), "land", Vector2(0.7, 1.5)]
 		"mini_mushroom":
-			var stems: Array = []
-			var caps: Array = []
-			var glow: Color = [Color("#7dffcf"), Color("#ff7de0"), Color("#9fd0ff")][rng.randi() % 3]
-			for i in rng.randi_range(4, 8):
-				var hh2 := rng.randf_range(0.08, 0.35)
-				var p := Vector3(rng.randf_range(-0.4, 0.4), 0, rng.randf_range(-0.4, 0.4))
-				stems.append([WorldProps.cyl(0.02, 0.03, hh2, 6), _xf(p + Vector3(0, hh2 * 0.5, 0), Vector3.ZERO, Vector3.ONE)])
-				var cr := hh2 * rng.randf_range(0.4, 0.7)
-				caps.append([WorldProps.sphere(1.0, 10, 5, true), _xf(p + Vector3(0, hh2, 0), Vector3.ZERO, Vector3(cr, cr * 0.6, cr))])
-			return [_groups([[stems, WorldProps.std(Color("#d8ccc0"), 0.8)], [caps, ExploreShaders.nature(tint, glow, 1.4, 0.0, 0.5, 0.5)]]), "land", Vector2(0.8, 1.6)]
+			return [_tuft(["honey", "agaric", "verdigris", "chanterelle", "deathcap"], rng, [Color("#7dffcf"), Color("#ff7de0"), Color("#9fd0ff")][rng.randi() % 3], 0.40), "land", Vector2(0.8, 1.6)]
 		"fungal_thread": return [_blades(rng, "blade", tint, 7, Vector2(0.3, 0.8), 0.05, 0.7, 0.08, tint * 0.8), "land", Vector2(0.8, 1.5)]
 		"beach_grass": return [_blades(rng, "blade", Color(1.15, 1.05, 0.7), 10, Vector2(0.4, 0.9), 0.08, 0.6, 0.14), "shore", Vector2(0.8, 1.4)]
 		"seaweed": return [_blades(rng, "blade", Color(0.7, 0.85, 0.5), 6, Vector2(1.2, 3.0), 0.25, 0.2, 0.25), "water", Vector2(0.8, 1.5)]
@@ -929,8 +1067,22 @@ static var _barks := {}
 static func bark_tinted(col: Color) -> StandardMaterial3D:
 	var key := col.to_html()
 	if not _barks.has(key):
-		var m: StandardMaterial3D = bark().duplicate()
-		m.albedo_color = col * 2.2
+		var m := StandardMaterial3D.new()
+		var pic := Looks.tex("bark_a")
+		if pic == null:
+			m = bark().duplicate()
+			m.albedo_color = col * 2.2
+		else:
+			# (the picture's average is taken out, so the bark gets exactly this colour)
+			var c := col.srgb_to_linear()
+			m.albedo_color = Color(c.r / 0.150, c.g / 0.106, c.b / 0.066).linear_to_srgb()
+			m.albedo_texture = pic
+			m.normal_enabled = true
+			m.normal_texture = Looks.tex("bark_n")
+			m.normal_scale = 1.3
+			m.roughness = 0.92
+			m.metallic_specular = 0.25
+			m.uv1_scale = Vector3(2.0, 1.0, 1.0)
 		_barks[key] = m
 	return _barks[key]
 
@@ -956,6 +1108,7 @@ static func branch_tree(rng: RandomNumberGenerator, c: Dictionary) -> Array:
 	var wood: Array = []
 	var cards := Cards.new()
 	var solids: Array = []
+	var fun: Fungi = null
 	var tips: Array = []
 	var h := float(c.get("h", 6.0)) * rng.randf_range(0.75, 1.25)
 	var r0 := float(c.get("r", 0.25)) * rng.randf_range(0.8, 1.2)
@@ -1030,14 +1183,31 @@ static func branch_tree(rng: RandomNumberGenerator, c: Dictionary) -> Array:
 		var tp: Vector3 = t[0]
 		var td: Vector3 = t[1]
 		match tip:
-			"leaf", "frond", "blade", "needle":
-				var kind := "leaf" if tip == "needle" else tip
+			"leaf", "needle":
+				# leafy twig ends: a few big pictures of many leaves instead of single leaves
+				var from := cards.verts.size()
+				var many := maxi(3, int(count * (0.55 if tip == "leaf" else 0.5)))
+				var rr2 := tsize * (1.15 if tip == "leaf" else 1.0)
+				for j in many:
+					var dd := (td * 0.7 + _rand_dir(rng) * 0.9 + Vector3.UP * 0.25).normalized()
+					var sz := rr2 * rng.randf_range(1.0, 1.45)
+					cards.add(tp - dd * sz * 0.22, dd, dd.cross(_rand_dir(rng)), sz, sz, _shade(rng, 0.2))
+				cards.puff(from, tp + td * rr2 * 0.3, rr2 * 1.3, 0.8, 0.5)
+			"frond":
+				if tsize > 1.2:
+					# (a palm: every tip is one long arched frond)
+					for j in 2:
+						var o := Vector3(td.x, 0, td.z).normalized().rotated(Vector3.UP, rng.randf_range(-0.5, 0.5))
+						cards.arch(tp, (o + Vector3.UP * rng.randf_range(0.2, 1.2)).normalized(), tsize * 1.3, tsize * rng.randf_range(2.8, 3.8), rng.randf_range(1.1, 1.7), 6, 0.4, _shade(rng, 0.18))
+				else:
+					for j in count:
+						var dd := (td * 0.7 + _rand_dir(rng)).normalized()
+						var sz := tsize * rng.randf_range(0.9, 1.4)
+						cards.add(tp - dd * sz * 0.2, dd, dd.cross(_rand_dir(rng)), sz, sz, _shade(rng, 0.2))
+			"blade":
 				for j in count:
 					var dd := (td * 0.6 + _rand_dir(rng)).normalized()
-					if tip == "frond":
-						dd = (dd + Vector3.DOWN * 0.4).normalized()
-					var w := rng.randf_range(0.5, 0.9) * tsize * (0.35 if tip == "needle" else 1.0)
-					cards.add(tp + _rand_dir(rng) * 0.25 * tsize, dd, dd.cross(_rand_dir(rng)), w, rng.randf_range(0.8, 1.4) * tsize, _shade(rng, 0.25))
+					cards.add(tp + _rand_dir(rng) * 0.25 * tsize, dd, dd.cross(_rand_dir(rng)), rng.randf_range(0.5, 0.9) * tsize, rng.randf_range(0.8, 1.4) * tsize, _shade(rng, 0.25))
 			"crystal":
 				for j in count:
 					var cl := rng.randf_range(0.2, 0.6) * tsize
@@ -1051,7 +1221,11 @@ static func branch_tree(rng: RandomNumberGenerator, c: Dictionary) -> Array:
 				var flat := 0.45 if tip == "cap" else (1.0 if tip == "bulb" else 1.6)
 				var xf4 := Transform3D(Basis.looking_at(td, Vector3.UP if absf(td.y) < 0.95 else Vector3.RIGHT).scaled(Vector3(s, s, s * flat)), tp)
 				if tip == "cap":
-					xf4 = Transform3D(Basis().scaled(Vector3(s * 1.8, s * 0.7, s * 1.8)), tp + Vector3(0, s * 0.2, 0))
+					if fun == null:
+						fun = Fungi.new()
+					fun.xf = Transform3D(Basis(), tp - Vector3(0, s * 0.35, 0))
+					fun.cap(rng, "parasol" if rng.randf() < 0.6 else "bell", s * 0.3, s * 1.9, s * 0.95, tint, glow if glow != Color.BLACK else tint.lightened(0.3), r0 * 0.12, 14)
+					continue
 				solids.append([WorldProps.sphere(1.0, 10, 6, tip == "cap"), xf4])
 	if not solids.is_empty():
 		var sm: Material
@@ -1063,9 +1237,15 @@ static func branch_tree(rng: RandomNumberGenerator, c: Dictionary) -> Array:
 	var mi := MeshInstance3D.new()
 	mi.mesh = _groups(groups)
 	n.add_child(mi)
+	if fun != null:
+		n.add_child(Fungi.node(fun, glow, 1.1))
 	if cards.verts.size() > 0:
 		var lm := MeshInstance3D.new()
-		var kind2 := "leaf" if tip == "needle" else tip
+		var kind2 := tip
+		match tip:
+			"needle": kind2 = "acacia"
+			"leaf": kind2 = "twig2" if h > 1.0 and rng.randf() < 0.5 else "twig"
+			"frond": kind2 = "palm" if tsize > 1.2 else "acacia"
 		lm.mesh = cards.mesh(foliage_mat(kind2, tint, float(c.get("sway", 0.12)), glow))
 		n.add_child(lm)
 	return [n, r0]

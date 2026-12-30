@@ -85,18 +85,22 @@ uniform float pulse = 0.0;
 uniform float sway = 0.0;
 uniform float roughness = 0.8;
 uniform float metallic = 0.0;
+uniform sampler3D noise3 : filter_linear, repeat_enable;
+varying vec3 lp;
 global uniform float sw_wind;
+global uniform float sw_wind_t;
 global uniform float sw_wet;
 global uniform float sw_snow;
 varying float phase;
 varying float top;
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
+	lp = VERTEX * length(MODEL_MATRIX[1].xyz);
 	top = dot(normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz), normalize(o));
 	phase = o.x * 0.37 + o.z * 0.23;
-	float k = sway * (1.0 + VERTEX.y * 0.15) * (0.5 + sw_wind);
-	VERTEX.x += sin(TIME * 1.6 + phase) * k;
-	VERTEX.z += cos(TIME * 1.25 + phase * 1.3) * k * 0.6;
+	float k = sway * (1.0 + VERTEX.y * 0.15) * (0.5 + sw_wind * 0.6);
+	VERTEX.x += sin(sw_wind_t * 1.6 + phase) * k + sw_wind * sway * 0.6;
+	VERTEX.z += cos(sw_wind_t * 1.25 + phase * 1.3) * k * 0.6;
 }
 // naturalistic greens: a green colour is pulled towards a palette of deep forest, leaf,
 // emerald and olive greens (picked per plant, keeping its light / dark detail); colours that
@@ -116,11 +120,16 @@ vec3 rich_green(vec3 c, vec3 org) {
 }
 void fragment() {
 	float sn = smoothstep(0.35, 0.8, top) * sw_snow;
-	ALBEDO = mix(rich_green(albedo.rgb, MODEL_MATRIX[3].xyz) * (1.0 - sw_wet * 0.25), vec3(0.93, 0.96, 1.0), sn);
+	// (Dec 23) no flat plastic: soft mottling on every surface, a thin light edge
+	vec3 mo = texture(noise3, lp * 0.9 + phase).rgb;
+	float mot = 0.72 + 0.34 * mo.b + 0.26 * mo.g;
+	ALBEDO = mix(rich_green(albedo.rgb, MODEL_MATRIX[3].xyz) * mot * (1.0 - sw_wet * 0.25), vec3(0.93, 0.96, 1.0), sn);
 	ROUGHNESS = mix(roughness * (1.0 - sw_wet * 0.6), 0.85, sn);
 	METALLIC = metallic;
 	float p = 1.0 + pulse * sin(TIME * 2.2 + phase * 3.0);
-	EMISSION = emission.rgb * emission_energy * p;
+	EMISSION = emission.rgb * emission_energy * p * (0.7 + 0.6 * mo.b);
+	RIM = 0.2;
+	RIM_TINT = 0.5;
 }
 """
 
@@ -298,339 +307,6 @@ void fragment() {
 }
 """
 
-## Cloud shell around a round planet (lit by the sun, flash = lightning)
-const CLOUD_SHELL := """
-shader_type spatial;
-// The cloud layer: one big sphere round the planet. Where the clouds are is worked out for every
-// pixel from the exact point where the view ray meets the sphere (not from the triangles: the
-// big flat triangles of the sphere showed through as hard-edged shards in the sky), and only
-// the one face the camera really looks at is drawn (no doubled layers).
-render_mode unshaded, cull_disabled, depth_draw_never, blend_mix, fog_disabled;
-uniform vec4 color : source_color = vec4(1.0, 1.0, 1.0, 0.8);
-uniform float cover = 0.5;
-uniform float speed = 0.01;
-uniform float flash = 0.0;
-uniform float shell_r = 300.0;
-uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
-varying vec3 wp;
-""" + NOISE3 + """
-void vertex() {
-	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-void fragment() {
-	vec3 o = CAMERA_POSITION_WORLD;
-	vec3 rd = normalize(wp - o);
-	bool inside = length(o) < shell_r;
-	if (inside == FRONT_FACING) { discard; }
-	float b = dot(o, rd);
-	float c = dot(o, o) - shell_r * shell_r;
-	float h = b * b - c;
-	if (h < 0.0) { discard; }
-	h = sqrt(h);
-	float t = inside ? (-b + h) : (-b - h);
-	if (t < 0.0) { discard; }
-	vec3 d = normalize(o + rd * t);
-	float n = fbm3(d * 6.0 + vec3(TIME * speed, 0.0, TIME * speed * 0.7));
-	float a = smoothstep(cover, cover + 0.25, n);
-	float light = clamp(dot(d, sun_dir) * 1.3 + 0.35, 0.08, 1.0);
-	ALBEDO = color.rgb * (0.7 + 0.6 * n) * light + vec3(0.75, 0.75, 1.0) * flash * a;
-	ALPHA = a * color.a;
-}
-"""
-
-## Atmosphere: a glowing shell. Seen from the ground it is the sky (dark on the night side),
-## seen from above it is a thin glowing rim around the planet.
-const ATMOSPHERE := """
-shader_type spatial;
-render_mode unshaded, blend_mix, cull_front, depth_draw_never, fog_disabled;
-uniform vec4 sky_color : source_color = vec4(0.3, 0.5, 0.9, 1.0);
-uniform vec4 horizon_color : source_color = vec4(0.8, 0.9, 1.0, 1.0);
-uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
-uniform float planet_r = 100.0;
-uniform float atmo_r = 140.0;
-uniform float density = 1.0;
-varying vec3 wp;
-void vertex() {
-	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-vec2 hit(vec3 o, vec3 d, float r) {
-	float b = dot(o, d);
-	float c = dot(o, o) - r * r;
-	float h = b * b - c;
-	if (h < 0.0) { return vec2(-1.0, -1.0); }
-	h = sqrt(h);
-	return vec2(-b - h, -b + h);
-}
-void fragment() {
-	vec3 o = CAMERA_POSITION_WORLD;
-	vec3 d = normalize(wp - o);
-	vec2 a = hit(o, d, atmo_r);
-	if (a.y < 0.0) { discard; }
-	float t0 = max(a.x, 0.0);
-	float t1 = a.y;
-	vec2 p = hit(o, d, planet_r);
-	if (p.x > 0.0) { t1 = min(t1, p.x); }
-	float len = max(t1 - t0, 0.0);
-	float thick = atmo_r - planet_r;
-	vec3 m = o + d * (t0 + t1) * 0.5;
-	float hgt = clamp((length(m) - planet_r) / thick, 0.0, 1.0);
-	float light = clamp(dot(normalize(m), sun_dir) * 1.5 + 0.3, 0.0, 1.0);
-	float amount = 1.0 - exp(-len / thick * density * (1.7 - hgt));
-	vec3 col = mix(horizon_color.rgb, sky_color.rgb, clamp(hgt * 1.4 + (1.0 - amount) * 0.4, 0.0, 1.0));
-	float glow = pow(max(dot(d, sun_dir), 0.0), 10.0);
-	col += horizon_color.rgb * glow * 0.7;
-	ALBEDO = col * (0.15 + 0.85 * light);
-	ALPHA = clamp(amount * (0.1 + 0.9 * light), 0.0, 0.96);
-}
-"""
-
-## Ground of the round planets: vertex colours + several layers of fine detail, rock on steep
-## slopes, small bumps, wet sand and foam at the shore, and its own ambient light that depends on
-## the time of day at each place (so the night side is really dark).
-const TERRAIN := """
-shader_type spatial;
-render_mode ambient_light_disabled, cull_disabled;
-uniform sampler2D detail : filter_linear_mipmap, repeat_enable;
-uniform vec4 rock_color : source_color = vec4(0.4, 0.38, 0.36, 1.0);
-uniform float rock_mix = 0.6;
-uniform float planet_r = 100.0;
-uniform float water_h = -999.0;
-uniform float shore = 0.0;
-uniform float bump = 0.35;
-uniform float roughness = 0.9;
-uniform float glint = 0.0;        // tiny sparkling grains (crystal, salt, ice, mica, metal)
-uniform float ice = 0.0;          // glossy, slightly see-through looking ice on flat ground
-uniform float wet_sheen = 0.0;    // damp, slick ground (fungus forest, shore)
-uniform float rock_spec = 0.5;    // how reflective bare rock is (soil is always matte)
-uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
-uniform vec4 amb_color : source_color = vec4(0.6, 0.6, 0.7, 1.0);
-uniform float amb_day = 0.6;
-uniform float amb_night = 0.07;
-global uniform float sw_wet;
-global uniform float sw_snow;
-global uniform sampler2D sw_flood : filter_linear, repeat_disable;
-global uniform sampler2D sw_flood_prev : filter_linear, repeat_disable;
-global uniform vec3 sw_flood_c;
-global uniform vec3 sw_flood_t1;
-global uniform vec3 sw_flood_t2;
-global uniform vec4 sw_flood_k;
-// flood water on the land (FloodSim): r surface, g depth (dry: -damp, or -2 - damp), b a flow
-vec4 flood_at(vec3 p) {
-	if (sw_flood_k.y < 0.5) { return vec4(0.0, -2.0, 0.0, 0.0); }
-	vec3 q = normalize(p) * sw_flood_k.z - sw_flood_c;
-	vec2 uv = vec2(dot(q, sw_flood_t1), dot(q, sw_flood_t2)) / sw_flood_k.x + 0.5;
-	if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { return vec4(0.0, -2.0, 0.0, 0.0); }
-	return mix(texture(sw_flood_prev, uv), texture(sw_flood, uv), sw_flood_k.w);
-}
-float flood_damp(vec4 f) { return f.g > 0.0 ? 1.0 : (f.g > -1.5 ? -f.g : clamp(-f.g - 2.0, 0.0, 1.0)); }
-varying vec3 wp;
-varying vec3 wn;
-vec3 tri_w(vec3 n) { vec3 b = pow(abs(n), vec3(4.0)); return b / (b.x + b.y + b.z); }
-float tri(vec3 p, vec3 b, float s) {
-	return texture(detail, p.yz * s).r * b.x + texture(detail, p.xz * s).r * b.y + texture(detail, p.xy * s).r * b.z;
-}
-void vertex() {
-	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-}
-void fragment() {
-	vec3 up = normalize(wp);
-	vec3 b = tri_w(wn);
-	float slope = 1.0 - clamp(dot(wn, up), 0.0, 1.0);
-	float d1 = tri(wp, b, 0.11);
-	float d2 = tri(wp, b, 0.017);
-	float d3 = tri(wp, b, 0.6);
-	vec3 col = COLOR.rgb * (0.72 + 0.42 * d1) * (0.82 + 0.32 * d2) * (0.9 + 0.16 * d3);
-	float h = length(wp) - planet_r;
-	// rock layers (strata), cracks and erosion streaks on steep ground
-	float strata = 0.82 + 0.18 * sin(h * 5.0 + d2 * 6.0) + 0.1 * sin(h * 13.0 + d1 * 4.0);
-	float crack = smoothstep(0.12, 0.02, abs(d1 - 0.5)) * 0.35;
-	vec3 rock = rock_color.rgb * (0.6 + 0.6 * d1) * (0.85 + 0.25 * d3) * strata * (1.0 - crack);
-	// rock: on steep ground, and where the ground itself is bare rock (outcrops, craters: the
-	// vertex colour's alpha is 0 there)
-	float bare = 1.0 - COLOR.a;
-	col = mix(col, rock, max(smoothstep(0.22, 0.5, slope) * rock_mix, bare * 0.55));
-	// gravel and loose stones around the rock: granular speckle
-	float grit_k = smoothstep(0.02, 0.25, bare) * (1.0 - smoothstep(0.6, 0.95, bare)) + smoothstep(0.1, 0.25, slope) * (1.0 - smoothstep(0.35, 0.5, slope)) * 0.6;
-	// (soft speckles from the noise texture: hashed 11 cm cubes made a hard square pattern)
-	float grit = smoothstep(0.56, 0.7, tri(wp + vec3(7.3, 1.9, 4.1), b, 4.2));
-	col *= 1.0 - grit_k * (grit * 0.28 - 0.08);
-	// small stones and darker patches on flat ground
-	col *= 1.0 - smoothstep(0.62, 0.7, d3) * 0.25 * (1.0 - slope);
-	float wet = 0.0;
-	float dry_hole = clamp(UV.y, 0.0, 1.0);    // a crater the sea can't reach
-	if (shore > 0.5 && dry_hole < 0.5) {
-		wet = 1.0 - smoothstep(0.0, 1.4, h - water_h);
-		col *= 1.0 - 0.35 * wet;
-		float line = water_h + 0.2 + sin(TIME * 1.2 + wp.x * 0.15 + wp.z * 0.1) * 0.18;
-		// (a thin broken line of drying foam only: on a flat beach a 30 cm band of height
-		// covered metres of sand, which painted the whole coast white)
-		float foam = (1.0 - smoothstep(0.0, 0.07, abs(h - line))) * smoothstep(0.5, 0.62, d3);
-		col = mix(col, vec3(0.78, 0.8, 0.78), foam * 0.45);
-	}
-	// ground soaked by a flood: dark and glossy, drying slowly after the water has gone
-	float fdamp = flood_damp(flood_at(wp));
-	if (fdamp > 0.0) {
-		col *= 1.0 - 0.38 * fdamp * (1.0 - wet);
-		wet = max(wet, fdamp);
-	}
-	// rain: darker, shiny ground and puddles in the low flat spots
-	float flat_k = 1.0 - smoothstep(0.05, 0.2, slope);
-	float puddle = (1.0 - smoothstep(0.3, 0.38, d2)) * flat_k * smoothstep(0.3, 0.8, sw_wet);
-	float rainwet = sw_wet * (0.6 + 0.4 * flat_k);
-	col *= 1.0 - 0.3 * rainwet;
-	col = mix(col, col * 0.5 + vec3(0.04, 0.05, 0.06), puddle);
-	// snow settles on flat ground first, steep rock stays bare
-	float sn = (1.0 - smoothstep(0.0, 0.25, slope - sw_snow * 0.25)) * smoothstep(0.0, 0.35, sw_snow + d3 * 0.3 - 0.15) * sw_snow;
-	col = mix(col, vec3(0.92, 0.95, 1.0) * (0.92 + 0.1 * d3), clamp(sn * 1.4, 0.0, 1.0));
-	// close to the camera: fine grit, tiny cracks and speckles (fades out with distance)
-	float cam_d = length(VERTEX);
-	float near_k = 1.0 - smoothstep(4.0, 22.0, cam_d);
-	float d4 = tri(wp, b, 2.6);
-	float d5 = tri(wp + vec3(3.1), b, 6.5);
-	float micro_crack = (1.0 - smoothstep(0.02, 0.06, abs(d4 - 0.5))) * smoothstep(0.3, 0.7, d2);
-	col *= 1.0 - near_k * (micro_crack * 0.35 + (d5 - 0.5) * 0.25);
-	col = mix(col, col * vec3(1.1, 1.06, 1.0), near_k * smoothstep(0.75, 0.9, d5) * 0.6);
-	// under the sea: colours fade to blue-green with depth, and light ripples (caustics) play
-	// over the sea floor
-	float uw = (shore > 0.5) ? clamp(water_h - h, 0.0, 30.0) * (1.0 - dry_hole) : 0.0;
-	float caustic = 0.0;
-	if (uw > 0.0) {
-		col = mix(col, col * vec3(0.32, 0.62, 0.7), clamp(uw / 9.0, 0.0, 0.8));
-		vec2 cq = wp.xz * 1.3 + wp.y * 0.4;
-		float c1 = sin(cq.x * 2.1 + TIME * 1.3 + sin(cq.y * 1.7 + TIME * 0.9) * 1.6);
-		float c2 = sin(cq.y * 2.3 - TIME * 1.1 + sin(cq.x * 1.9 - TIME * 0.7) * 1.6);
-		caustic = pow(clamp(1.0 - abs(c1 + c2) * 0.5, 0.0, 1.0), 6.0) * exp(-uw * 0.18) * smoothstep(0.0, 0.3, uw);
-	}
-	ALBEDO = col;
-	// roughness: soil very rough, bare rock a little smoother, varied by the noise; wet = shiny
-	float rock_k = max(smoothstep(0.22, 0.5, slope), 1.0 - COLOR.a);
-	float rgh = mix(roughness, roughness * 0.82, rock_k) * (0.88 + 0.24 * d1);
-	// tiny grains that catch the light (only up close, so the ground never looks plastic)
-	float d6 = tri(wp + vec3(5.3), b, 11.0);
-	float spark = smoothstep(0.86, 0.95, d6) * glint * (0.4 + 0.6 * near_k);
-	// ice: the flat parts become glossy and a little blue-green in their depth
-	float ice_k = ice * (1.0 - rock_k * 0.7) * smoothstep(0.35, 0.65, d1 + 0.2);
-	rgh = mix(rgh, 0.12 + d2 * 0.12, ice_k);
-	rgh -= wet_sheen * (0.25 + 0.2 * (1.0 - d3)) * (1.0 - rock_k * 0.5);
-	ROUGHNESS = clamp(rgh - wet * 0.55 - rainwet * 0.5 - puddle * 0.4 - spark * 0.75, 0.03, 1.0);
-	SPECULAR = clamp(mix(0.22, rock_spec, rock_k) + spark * 0.6 + ice_k * 0.35 + wet * 0.3, 0.0, 1.0);
-	METALLIC = spark * 0.35;
-	float fres = pow(1.0 - clamp(dot(normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz), VIEW), 0.0, 1.0), 3.0);
-	ALBEDO = mix(col, col * vec3(0.8, 0.95, 1.08), ice_k * 0.5);
-	// small bumps (cheap: tilt the normal with the detail noise), stronger fine grit up close
-	vec3 g = vec3(tri(wp + vec3(0.37), b, 0.11) - 0.5, tri(wp + vec3(0.71), b, 0.6) - 0.5, tri(wp + vec3(0.13), b, 0.11) - 0.5);
-	vec3 gf = vec3(d4 - 0.5, d5 - 0.5, tri(wp + vec3(1.7), b, 2.6) - 0.5);
-	// rock and gravel are bumpier than soil
-	float bmp = bump * (1.0 + rock_k * 0.8);
-	vec3 nw = normalize(wn + g * bmp + gf * bmp * 0.9 * near_k);
-	NORMAL = normalize((VIEW_MATRIX * vec4(nw, 0.0)).xyz);
-	float dayk = smoothstep(-0.18, 0.3, dot(up, sun_dir));
-	EMISSION = col * amb_color.rgb * mix(amb_night, amb_day, dayk) + vec3(0.55, 0.85, 0.9) * caustic * 0.6 * dayk
-		+ vec3(0.35, 0.6, 0.75) * ice_k * fres * 0.35 * dayk;
-}
-"""
-
-## Leaves, grass, fronds (textured cards): cut out by the texture, moving in the wind,
-## darker near the stem, colour variation per plant (vertex / instance colour).
-const FOLIAGE := """
-shader_type spatial;
-render_mode cull_disabled;
-uniform sampler2D tex : source_color, filter_linear_mipmap;
-uniform vec4 tint : source_color = vec4(1.0);
-uniform float sway = 0.08;
-uniform float base_dark = 0.45;
-uniform vec4 glow : source_color = vec4(0.0, 0.0, 0.0, 1.0);
-global uniform float sw_wind;
-global uniform float sw_wet;
-global uniform float sw_snow;
-global uniform vec3 sw_player;
-global uniform vec3 sw_capsule;
-global uniform sampler2D sw_flood : filter_linear, repeat_disable;
-global uniform sampler2D sw_flood_prev : filter_linear, repeat_disable;
-global uniform vec3 sw_flood_c;
-global uniform vec3 sw_flood_t1;
-global uniform vec3 sw_flood_t2;
-global uniform vec4 sw_flood_k;
-// flood water on the land (FloodSim): r surface, g depth (dry: -damp, or -2 - damp), b a flow
-vec4 flood_at(vec3 p) {
-	if (sw_flood_k.y < 0.5) { return vec4(0.0, -2.0, 0.0, 0.0); }
-	vec3 q = normalize(p) * sw_flood_k.z - sw_flood_c;
-	vec2 uv = vec2(dot(q, sw_flood_t1), dot(q, sw_flood_t2)) / sw_flood_k.x + 0.5;
-	if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { return vec4(0.0, -2.0, 0.0, 0.0); }
-	return mix(texture(sw_flood_prev, uv), texture(sw_flood, uv), sw_flood_k.w);
-}
-float flood_damp(vec4 f) { return f.g > 0.0 ? 1.0 : (f.g > -1.5 ? -f.g : clamp(-f.g - 2.0, 0.0, 1.0)); }
-varying float gust_v;
-void vertex() {
-	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	// flood water: the plants are pushed over by the current
-	vec4 fl = flood_at(MODEL_MATRIX[3].xyz);
-	if (fl.g > 0.02) {
-		vec3 fv = sw_flood_t1 * fl.b + sw_flood_t2 * fl.a;
-		float fs = clamp(length(fv) * 0.3, 0.0, 1.0) * clamp(fl.g * 2.5, 0.2, 1.0);
-		vec3 bend = (length(fv) > 0.01 ? normalize(fv) : vec3(0.0)) * fs * 0.6 - normalize(w) * fs * 0.25;
-		bend += vec3(sin(TIME * 5.0 + w.x), 0.0, cos(TIME * 4.3 + w.z)) * fs * 0.06;
-		VERTEX += (inverse(MODEL_MATRIX) * vec4(bend * (1.0 - UV.y), 0.0)).xyz;
-	}
-	float a = TIME * (1.2 + sw_wind * 1.6) + dot(w, vec3(0.31, 0.27, 0.23));
-	float k = sway * (1.0 - UV.y) * (0.4 + sw_wind * 1.2);
-	VERTEX += vec3(sin(a), sin(a * 1.3 + 1.0) * 0.4, cos(a * 0.8)) * k;
-	// gusts: bands of stronger wind roll across the fields - the plants bow in waves
-	float gust = 0.5 + 0.5 * sin(dot(w, vec3(0.11, 0.04, 0.08)) - TIME * (1.1 + sw_wind * 1.4) + sin(dot(w, vec3(0.03, 0.0, -0.05)) + TIME * 0.2) * 2.0);
-	gust = gust * gust * gust * gust;
-	gust_v = gust;
-	VERTEX += vec3(1.0, -0.25, 0.35) * gust * (1.0 - UV.y) * sway * (2.0 + sw_wind * 4.0);
-	// pushed aside when you walk through
-	vec3 away = w - sw_player;
-	float d = length(away);
-	if (d < 0.9) {
-		vec3 push = normalize(away) * (0.9 - d) * 0.5 * (1.0 - UV.y);
-		VERTEX += (inverse(MODEL_MATRIX) * vec4(push, 0.0)).xyz;
-	}
-	// pressed flat under the parked capsule (so the capsule is never hidden in grass)
-	vec3 cv = w - sw_capsule;
-	float cd = length(cv);
-	if (cd < 1.1) {
-		vec3 cu = normalize(sw_capsule);
-		vec3 flat_v = cv - cu * dot(cv, cu);
-		vec3 press = (normalize(flat_v + cu * 0.001) * 0.35 - cu * 0.6) * (1.1 - cd) * (1.0 - UV.y);
-		VERTEX += (inverse(MODEL_MATRIX) * vec4(press, 0.0)).xyz;
-	}
-}
-// naturalistic greens: a green colour is pulled towards a palette of deep forest, leaf,
-// emerald and olive greens (picked per plant, keeping its light / dark detail); colours that
-// are not green (fungi, ice, crystals, flowers) are left alone
-vec3 rich_green(vec3 c, vec3 org) {
-	float g_k = clamp((c.g - max(c.r, c.b)) * 5.0, 0.0, 1.0);
-	if (g_k <= 0.0) { return c; }
-	float pick = fract(sin(dot(floor(org * 1.7), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-	vec3 forest = vec3(0.055, 0.18, 0.065);
-	vec3 leafg = vec3(0.13, 0.32, 0.08);
-	vec3 emerald = vec3(0.04, 0.29, 0.15);
-	vec3 olive = vec3(0.24, 0.29, 0.07);
-	vec3 pal = pick < 0.3 ? forest : (pick < 0.6 ? leafg : (pick < 0.82 ? emerald : olive));
-	float lum = dot(c, vec3(0.3, 0.59, 0.11));
-	vec3 target = pal * (0.45 + lum * 1.35);
-	return mix(c, target, g_k * 0.8);
-}
-void fragment() {
-	vec4 c = texture(tex, UV);
-	vec3 leaf = c.rgb * tint.rgb * COLOR.rgb * mix(base_dark, 1.0, 1.0 - UV.y) * (1.0 - sw_wet * 0.2);
-	leaf = rich_green(leaf, MODEL_MATRIX[3].xyz);
-	// bent by a gust, the blades turn their lighter undersides up: a silvery wave runs through
-	leaf *= 1.0 + gust_v * 0.22 * (1.0 - UV.y);
-	// fresh highlights at the tips, darker inside the plant
-	leaf *= mix(0.82, 1.12, 1.0 - UV.y);
-	ALBEDO = mix(leaf, vec3(0.92, 0.95, 1.0), sw_snow * 0.55 * (1.0 - UV.y * 0.5));
-	ALPHA = c.a;
-	ALPHA_SCISSOR_THRESHOLD = 0.45;
-	ROUGHNESS = 0.65 - sw_wet * 0.45;
-	SPECULAR = 0.35 + sw_wet * 0.3;
-	EMISSION = glow.rgb * c.a;
-}
-"""
-
 ## Soft light shafts under the trees (strength follows the daylight)
 const SHAFT := """
 shader_type spatial;
@@ -745,10 +421,18 @@ static func ensure_globals() -> void:
 		return
 	_globals_ready = true
 	RenderingServer.global_shader_parameter_add("sw_wind", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.5)
+	RenderingServer.global_shader_parameter_add("sw_wind_t", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
+	RenderingServer.global_shader_parameter_add("sw_wind_d", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.8, 0.0, 0.6))
 	RenderingServer.global_shader_parameter_add("sw_wet", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
 	RenderingServer.global_shader_parameter_add("sw_snow", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
 	RenderingServer.global_shader_parameter_add("sw_player", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0, -9999, 0))
 	RenderingServer.global_shader_parameter_add("sw_capsule", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0, -9999, 0))
+	for i in BEASTS:
+		RenderingServer.global_shader_parameter_add("sw_beast%d" % i, RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(0, -9999, 0, 0))
+	RenderingServer.global_shader_parameter_add("sw_cloud", RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(0.0, 2.0, 0.0, 150.0))
+	RenderingServer.global_shader_parameter_add("sw_sun", RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(0.0, 1.0, 0.0, 1.0))
+	RenderingServer.global_shader_parameter_add("sw_sky", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.45, 0.5, 0.55))
+	RenderingServer.global_shader_parameter_add("sw_land", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.2, 0.2, 0.18))
 	var blank := Image.create(2, 2, false, Image.FORMAT_RGBAF)
 	blank.fill(Color(0, -2.0, 0, 0))
 	RenderingServer.global_shader_parameter_add("sw_flood", RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D, ImageTexture.create_from_image(blank))
@@ -759,15 +443,34 @@ static func ensure_globals() -> void:
 	RenderingServer.global_shader_parameter_add("sw_flood_k", RenderingServer.GLOBAL_VAR_TYPE_VEC4, Vector4(100.0, 0.0, 100.0, 0.0))
 
 
-static func set_wind(w: float) -> void:
+## (Dec 18) the plants' clock runs faster in strong wind - as a running sum, so a change in the
+## wind changes the speed smoothly (TIME x speed made every plant jump when the wind changed:
+## the storm flicker)
+static var _wind_t := 0.0
+static var _wind_ms := 0
+static func set_wind(w: float, dir := Vector3.ZERO) -> void:
 	ensure_globals()
+	if dir.length() > 0.01:
+		RenderingServer.global_shader_parameter_set("sw_wind_d", dir.normalized())
+	var now := Time.get_ticks_msec()
+	var dt := clampf((now - _wind_ms) / 1000.0, 0.0, 0.1) if _wind_ms > 0 else 0.0
+	_wind_ms = now
+	_wind_t += dt * (0.8 + w * 0.5)
 	RenderingServer.global_shader_parameter_set("sw_wind", w)
+	RenderingServer.global_shader_parameter_set("sw_wind_t", _wind_t)
 
 
 ## Where the player is: plants bend away from you
 static func set_player(p: Vector3) -> void:
 	ensure_globals()
 	RenderingServer.global_shader_parameter_set("sw_player", p)
+
+
+## Animals near you: the grass lies down around them (spot 0..5, radius 0 = nobody there)
+const BEASTS := 6
+static func set_beast(i: int, p: Vector3, r: float) -> void:
+	ensure_globals()
+	RenderingServer.global_shader_parameter_set("sw_beast%d" % i, Vector4(p.x, p.y, p.z, r) if r > 0.0 else Vector4(0, -9999, 0, 0))
 
 
 static func set_capsule(p: Vector3) -> void:
@@ -797,6 +500,15 @@ static func set_flood_blend(k: float) -> void:
 	RenderingServer.global_shader_parameter_set("sw_flood_k", _flood_k)
 
 
+## The clouds and the light of the sky for the ground and the plants (see Looks.CLOUDF)
+static func set_sky(cloud: Vector4, sun: Vector4, sky: Vector3, land: Vector3) -> void:
+	ensure_globals()
+	RenderingServer.global_shader_parameter_set("sw_cloud", cloud)
+	RenderingServer.global_shader_parameter_set("sw_sun", sun)
+	RenderingServer.global_shader_parameter_set("sw_sky", sky)
+	RenderingServer.global_shader_parameter_set("sw_land", land)
+
+
 ## Rain makes ground and plants wet (darker, shiny, puddles); snow settles on top surfaces
 static func set_surface(wet: float, snow: float) -> void:
 	ensure_globals()
@@ -807,32 +519,38 @@ static func set_surface(wet: float, snow: float) -> void:
 static func shader(code_name: String) -> Shader:
 	ensure_globals()
 	if not _cache.has(code_name):
-		var s := Shader.new()
+		var code := ""
 		match code_name:
-			"water": s.code = WATER
-			"lava": s.code = LAVA
-			"nature": s.code = NATURE
-			"clouds": s.code = CLOUDS
-			"holo": s.code = HOLO
-			"haze": s.code = HAZE
-			"water_sphere": s.code = WATER_SPHERE
-			"lava_sphere": s.code = LAVA_SPHERE
-			"cloud_shell": s.code = CLOUD_SHELL
-			"atmosphere": s.code = ATMOSPHERE
-			"terrain": s.code = TERRAIN
-			"foliage": s.code = FOLIAGE
-			"shaft": s.code = SHAFT
-			"mist": s.code = MIST
-			"creature": s.code = CREATURE.replace("ALPHA_PLACEHOLDER", "")
-			"creature_clear": s.code = CREATURE_CLEAR.replace("ALPHA_PLACEHOLDER", "ALPHA = clamp(alpha + rim * 0.4, 0.0, 1.0);")
-			"aurora": s.code = AURORA
-		_cache[code_name] = s
+			"water": code = WATER
+			"lava": code = LAVA
+			"nature": code = NATURE
+			"clouds": code = CLOUDS
+			"holo": code = HOLO
+			"haze": code = HAZE
+			"water_sphere": code = WATER_SPHERE
+			"lava_sphere": code = LAVA_SPHERE
+			"cloud_shell": code = Looks.CLOUDS
+			"atmosphere": code = Looks.SKY
+			"terrain": code = Looks.TERRAIN
+			"foliage": code = Looks.FOLIAGE
+			"grass": code = Looks.GRASS
+			"needle": code = Looks.NEEDLE
+			"flower": code = Looks.FLOWER
+			"fungus": code = Looks.FUNGUS
+			"shaft": code = SHAFT
+			"mist": code = MIST
+			"creature": code = CREATURE.replace("ALPHA_PLACEHOLDER", "")
+			"creature_clear": code = CREATURE_CLEAR.replace("ALPHA_PLACEHOLDER", "ALPHA = clamp(alpha + rim * 0.4, 0.0, 1.0);")
+			"aurora": code = AURORA
+		_cache[code_name] = ShaderStore.of(code)
 	return _cache[code_name]
 
 
 static func material(code_name: String, params := {}) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = shader(code_name)
+	if code_name in ["cloud_shell", "fungus", "nature", "grass", "needle", "flower", "foliage"]:
+		m.set_shader_parameter("noise3", Looks.noise3())
 	for k: String in params:
 		m.set_shader_parameter(k, params[k])
 	return m

@@ -33,8 +33,7 @@ const RATE := 22050.0
 
 func _ready() -> void:
 	mat = ShaderMaterial.new()
-	mat.shader = Shader.new()
-	mat.shader.code = SCRATCH_SHADER
+	mat.shader = ShaderStore.of(SCRATCH_SHADER)
 	mat.set_shader_parameter("fade_time", FADE)
 	audio = AudioStreamPlayer.new()
 	var gen := AudioStreamGenerator.new()

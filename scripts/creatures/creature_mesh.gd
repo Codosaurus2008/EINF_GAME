@@ -109,7 +109,7 @@ static func _arrays(verts: PackedVector3Array, norms: PackedVector3Array, uvs: P
 	arr[Mesh.ARRAY_INDEX] = idx
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	return m
+	return Geo.keep(m, arr)
 
 
 ## Points along a curve from a to b, bending towards `bend` (a quadratic curve)
@@ -309,18 +309,30 @@ static func merge_deep(root: Node3D) -> void:
 		var norms := PackedVector3Array()
 		var uvs := PackedVector2Array()
 		var idx := PackedInt32Array()
+		var cols := PackedColorArray()
+		var has_c := false
 		var mat: Material = null
 		for e: Array in list:
 			var mi: MeshInstance3D = e[0]
 			var xf: Transform3D = e[1]
 			mat = mi.material_override
 			var nb := xf.basis.inverse().transposed()
-			var arr := mi.mesh.surface_get_arrays(0)
+			var arr := Geo.arrays(mi.mesh, 0)
 			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 			var nn: Variant = arr[Mesh.ARRAY_NORMAL]
 			var uu: Variant = arr[Mesh.ARRAY_TEX_UV]
 			var ii: Variant = arr[Mesh.ARRAY_INDEX]
+			var cc: Variant = arr[Mesh.ARRAY_COLOR]
 			var base := verts.size()
+			# (Dec 24: the colours in the corners stay - crystals, geodes)
+			if cc is PackedColorArray and (cc as PackedColorArray).size() == v.size():
+				cols.append_array(cc)
+				has_c = true
+			else:
+				var w0 := cols.size()
+				cols.resize(w0 + v.size())
+				for k6 in range(w0, cols.size()):
+					cols[k6] = Color.WHITE
 			for k in v.size():
 				verts.append(xf * v[k])
 			if nn is PackedVector3Array and (nn as PackedVector3Array).size() == v.size():
@@ -346,9 +358,12 @@ static func merge_deep(root: Node3D) -> void:
 		arrays[Mesh.ARRAY_VERTEX] = verts
 		arrays[Mesh.ARRAY_NORMAL] = norms
 		arrays[Mesh.ARRAY_TEX_UV] = uvs
+		if has_c:
+			arrays[Mesh.ARRAY_COLOR] = cols
 		arrays[Mesh.ARRAY_INDEX] = idx
 		var am := ArrayMesh.new()
 		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		Geo.keep(am, arrays)
 		var merged := MeshInstance3D.new()
 		merged.mesh = am
 		merged.material_override = mat

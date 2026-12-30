@@ -64,8 +64,7 @@ static func make(kind: String, rng: RandomNumberGenerator) -> Node3D:
 static func material() -> ShaderMaterial:
 	if _mat == null:
 		_mat = ShaderMaterial.new()
-		_mat.shader = Shader.new()
-		_mat.shader.code = SHADER
+		_mat.shader = ShaderStore.of(SHADER)
 	return _mat
 
 
@@ -82,7 +81,7 @@ class Acc:
 	## Adds a mesh; colours go from col_a (bottom of the part) to col_b (top), sway / glow
 	## from the part's base to its top
 	func add(m: Mesh, xf: Transform3D, col_a: Color, col_b: Color, sway_a: float, sway_b: float, glow_a := 0.0, glow_b := 0.0) -> void:
-		var arr := m.surface_get_arrays(0)
+		var arr := Geo.arrays(m, 0)
 		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 		var ns: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
 		var ids = arr[Mesh.ARRAY_INDEX]
@@ -151,7 +150,7 @@ class Acc:
 		arr[Mesh.ARRAY_INDEX] = idx
 		var m := ArrayMesh.new()
 		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-		return m
+		return Geo.keep(m, arr)
 
 
 static func _tube(a: Vector3, b: Vector3, r0: float, r1: float, bend: Vector3, sides := 7, count := 7) -> ArrayMesh:

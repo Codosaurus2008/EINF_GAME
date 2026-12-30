@@ -8,9 +8,9 @@ const GRID := 144                # (old single mesh - the TerrainLOD chunks are 
 ## Planet size (final values, applied once): planets are 1.8x the radius in Biomes and the
 ## landscape features (hills, mountains, terraces, craters, lake levels) 1.5x larger, so the tiny
 ## explorer stands in a vast landscape with a far horizon.
-const WORLD_SCALE := 0.85          # (Dec 18: smaller still - quality and smooth frames first; was 1.0, 1.25, 1.8)
+const WORLD_SCALE := 0.72          # (Dec 21: smaller still - fluent frames first; was 0.85, 1.0, 1.25, 1.8)
 const FEATURE_SCALE := 1.2           # (Dec 18: lower hills and mountains on the smaller planets - natural proportions; was 1.5)
-## Craters made by the capsule's cannon, per planet, for the whole session (and in the save):
+## Craters smashed by meteors, per planet, for the whole session (and in the save):
 ## [direction, radius, depth, height at the impact, seed]
 static var DEFORM := {}
 ## true while far-away stand-in pictures are made (no rivers needed for those)
@@ -46,9 +46,36 @@ var v_len := 110.0
 var v_width := 13.0
 var v_depth := 20.0
 var dune_axis := Vector3.RIGHT
+## (Dec 18) Every planet has ONE refuge: the place that is safe from its deadly hazard - and you
+## have to get there. Aquora: a rocky island across a deep channel (ride a capybara or a goose
+## over, then climb its ledges); Mycelia / Verdis: a mesa with stepped rock ledges to jump up
+## (high above the spore clouds / the monsoon flood); the others: a deep sheltered hollow behind
+## a rim (out of the lightning, the blizzard, the meteors, the sandstorm, the embers).
+## kind, distance from the landing place, radius, height (island / mesa) or depth (hollow), rim
+const REFUGES := {
+	"aquora": ["island", 62.0, 15.0, 13.0, 0.0],
+	"mycelia": ["mesa", 58.0, 14.0, 13.0, 0.0],
+	"verdis": ["mesa", 66.0, 15.0, 12.0, 0.0],
+	"voltara": ["hollow", 56.0, 15.0, 9.0, 4.0],
+	"glacia": ["hollow", 56.0, 15.0, 8.5, 4.0],
+	"pebble": ["hollow", 50.0, 14.0, 9.0, 3.0],
+	"solara": ["hollow", 56.0, 14.0, 9.0, 4.0],
+	"ferrum": ["hollow", 56.0, 14.0, 8.5, 3.0],
+}
+## (Dec 26) How far the disasters reach: a height over the planet's zero level. On the first list
+## everything ABOVE it is hit (blowing snow, ash, sand, storm cloud, meteors) - only the bottom of the deep
+## hollow lies lower; on the second everything BELOW it drowns (spore fog, monsoon flood) - only the top of
+## the mesa and the highest peaks look out. The hollow is dug as deep as this needs.
+const STORM_OVER := {"pebble": -3.4, "glacia": -3.5, "ferrum": -2.0, "voltara": -0.6, "solara": -5.0}
+const STORM_UNDER := {"mycelia": 9.5, "verdis": 10.0}
+const HOLLOW_LOW := 3.0           # the bottom of the hollow is this much lower than the storm
+var refuge: Array = []            # [kind, centre dir, radius, height, rim, base height at the centre]
+var _refuge_off := false
 
 
 func _init(planet_id: String, terrain_conf: Dictionary, planet_radius: float, water_level: float, landing_dir: Vector3) -> void:
+	if _blank:
+		return
 	pid = planet_id
 	# landscape features are scaled once here (heights up, frequencies down = bigger shapes)
 	conf = terrain_conf.duplicate(true)
@@ -57,6 +84,7 @@ func _init(planet_id: String, terrain_conf: Dictionary, planet_radius: float, wa
 		if conf.has(key):
 			conf[key] = float(conf[key]) * fs
 	conf["freq"] = float(conf.get("freq", 0.015)) / fs
+	meadow = Meadow.Field.new(planet_id)
 	radius = planet_radius
 	water = water_level
 	flat_dir = landing_dir.normalized()
@@ -136,26 +164,46 @@ func _init(planet_id: String, terrain_conf: Dictionary, planet_radius: float, wa
 			continue
 		var r := rng.randf_range(5.0, 18.0) * FEATURE_SCALE
 		craters.append([d, r, r * rng.randf_range(0.25, 0.4)])
-	# cannon craters made earlier in this session / saved
+	# craters made earlier in this session / saved
 	if not DEFORM.has(pid):
 		DEFORM[pid] = Game.craters(pid)
 	deform = DEFORM[pid]
 	DEFORM[pid] = deform
 	for ci in deform.size():
 		_crater_index(ci)
+	_place_refuge()
 	# rivers (traced downhill over the finished landscape, then carved into it)
 	_trace_rivers()
 
 
+## (Dec 26) A second mind for the same ground: it knows the same mountains, rivers and craters (the very same
+## lists), but has its own scratch paper (which water is near, how grown over it is here). With it another
+## processor core can work out heights and colours while the game goes on with this one. The lists must not
+## change meanwhile: see TerrainLOD.hold().
+static var _blank := false
+var twins: Array = []
+func twin() -> SphereTerrain:
+	_landing_height()
+	_blank = true
+	var w := SphereTerrain.new("", {}, 0.0, 0.0, Vector3.UP)
+	_blank = false
+	for e: Dictionary in (get_script() as Script).get_script_property_list():
+		var k := str(e["name"])
+		if int(e["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE and k not in ["q1", "q2", "_aw", "_al", "_crater_wet", "twins", "_blank", "DEFORM", "skip_rivers"]:
+			w.set(k, get(k))
+	twins.append(w)
+	return w
+
+
 ## Height of the ground above the planet radius in a direction (metres): the landscape minus
-## whatever the cannon craters have taken away (never more ground, see _carve)
+## whatever the craters have taken away (never more ground, see _carve)
 func height(dir: Vector3) -> float:
 	if deform.is_empty():
 		return base_height(dir)
 	return base_height(dir) - _carve(dir)
 
 
-## The landscape without the cannon craters
+## The landscape without the craters
 func base_height(dir: Vector3) -> float:
 	var p := dir * radius
 	var amp := float(conf.get("amp", 8.0))
@@ -224,21 +272,113 @@ func base_height(dir: Vector3) -> float:
 				# (on flat island worlds the coast stays low too: smaller bumps)
 				var ck := clampf(float(conf.get("land_k", 1.0)) * 3.0, 0.3, 1.0)
 				h += coast.get_noise_3dv(p) * 1.3 * ck * (1.0 - dw / 4.0)
+	if not refuge.is_empty() and not _refuge_off:
+		h = _refuge_h(dir, h)
 	# the landing place stays flat (and dry)
 	var fd := dir.angle_to(flat_dir) * radius
 	if fd < 14.0:
 		var target := maxf(_landing_height(), water + float(conf.get("landing_above", 1.6))) if water > -900.0 else _landing_height()
 		h = lerpf(target, h, smoothstep(6.0, 14.0, fd))
-	if not lakes.is_empty():
-		h = _lake_carve(dir, h)
-	if not rivers.is_empty():
-		h = _river_carve(dir, p, h)
+	if not lakes.is_empty() or not rivers.is_empty():
+		h = _water_carve(p, h)
 	# rocky reefs and boulders on the sandy sea floor
 	if bool(conf.get("island", false)) and h < water - 0.6:
 		var rk2 := _sea_rock_k(p)
 		if rk2 > 0.0:
 			h += rk2 * (1.0 + micro.get_noise_3dv(p * 2.0) * 0.6) * 1.3 * smoothstep(water - 0.6, water - 2.5, h)
 	return h
+
+
+## Chooses the refuge's place: at its distance from the landing place, in the direction where it
+## fits best (Aquora: out in the sea; elsewhere: on fairly level, dry ground)
+func _place_refuge() -> void:
+	if not REFUGES.has(pid):
+		return
+	var rf: Array = REFUGES[pid]
+	var dist := float(rf[1])
+	var best := Vector3.ZERO
+	var best_s := -INF
+	_refuge_off = true
+	var ref := Vector3.UP if absf(flat_dir.y) < 0.9 else Vector3.RIGHT
+	var ax0 := flat_dir.cross(ref).normalized()
+	for i in 12:
+		var ax := ax0.rotated(flat_dir, i * TAU / 12.0)
+		var c := flat_dir.rotated(ax, dist / radius).normalized()
+		var h := base_height(c)
+		var sc := 0.0
+		if str(rf[0]) == "island":
+			sc = water - h                       # the deeper the sea there, the better
+		else:
+			var h2 := base_height(c.rotated(ax, 8.0 / radius))
+			sc = -absf(h - h2) - (20.0 if water > -900.0 and h < water + 2.0 else 0.0)
+			if str(rf[0]) == "hollow":
+				sc -= maxf(0.0, h) * 0.3          # (rather on low ground: the way down is long enough)
+		if sc > best_s:
+			best_s = sc
+			best = c
+	var h0 := base_height(best)
+	_refuge_off = false
+	var rr := float(rf[2])
+	var hh := float(rf[3])
+	if str(rf[0]) == "hollow":
+		hh = maxf(hh, h0 - float(STORM_OVER.get(pid, 0.0)) + HOLLOW_LOW)
+		rr = maxf(rr, hh / 0.66)              # (never steeper than you can climb out of)
+	refuge = [str(rf[0]), best, rr, hh, float(rf[4]), h0]
+
+
+## Down in the hollow: no ice and no lava reaches in there, even where it is deeper than they are
+func in_hollow(dir: Vector3) -> bool:
+	return not refuge.is_empty() and str(refuge[0]) == "hollow" and dir.normalized().angle_to(refuge[1]) * radius < float(refuge[2]) * 0.92
+
+
+## The refuge's shape added to the landscape
+func _refuge_h(dir: Vector3, h: float) -> float:
+	var c: Vector3 = refuge[1]
+	var r := float(refuge[2])
+	var d := dir.angle_to(c) * radius / r
+	if d > 3.0:
+		return h
+	var kind: String = refuge[0]
+	var hh := float(refuge[3])
+	if kind == "island" or kind == "mesa":
+		# a flat top (d < 0.5) and stepped rock ledges down the sides, ~2 m each (jump up them)
+		var x := 1.0 - smoothstep(0.5, 1.25, d)
+		var steps := 6.0
+		var f := x * steps
+		var stepped := (floorf(f) + smoothstep(0.8, 1.0, f - floorf(f))) / steps
+		var base := water if kind == "island" else float(refuge[5])
+		var top := base + hh * stepped
+		if kind == "island":
+			# a shallow rocky shelf around it (you can get off your animal there), and a deep
+			# channel all round further out: no walking across
+			if d < 1.25:
+				return maxf(h, top) if top > water - 0.3 else maxf(h, water - 0.35)
+			if d < 1.6:
+				return water - 0.35
+			if d < 2.6:
+				var ch := smoothstep(1.6, 1.85, d) * (1.0 - smoothstep(2.35, 2.6, d))
+				return lerpf(h, minf(h, water - 4.5), ch)
+			return h
+		return maxf(h, lerpf(h, top, 1.0 - smoothstep(1.2, 1.45, d))) if d < 1.45 else h
+	# a hollow: a bowl hhm deep, a raised rim around it
+	var h0 := float(refuge[5])
+	var rim := float(refuge[4])
+	var rim_t := 0.0
+	if d > 0.8 and d < 1.6:
+		var rk := clampf(1.0 - absf(d - 1.15) / (0.35 if d < 1.15 else 0.45), 0.0, 1.0)
+		rim_t = rim * rk * rk * (3.0 - 2.0 * rk)
+	if d < 1.0:
+		var bowl := h0 - hh * pow(1.0 - d * d, 0.8)
+		return lerpf(h, bowl, 1.0 - smoothstep(0.75, 1.0, d)) + rim_t
+	return h + rim_t
+
+
+## The refuge's centre on the ground (for the navigator); ZERO when the planet has none
+func refuge_point() -> Vector3:
+	if refuge.is_empty():
+		return Vector3.ZERO
+	var c: Vector3 = refuge[1]
+	return c * (radius + height(c))
 
 
 ## Where rock comes through the sand of the sea floor (0 = sand, 1 = rock)
@@ -296,6 +436,8 @@ func add_crater(dir: Vector3, r: float, depth: float) -> Array:
 	deform.append(c)
 	_crater_index(deform.size() - 1)
 	_crater_wet.clear()          # (a new crater can open an older one to the sea)
+	for w: SphereTerrain in twins:
+		w._crater_wet.clear()
 	return c
 
 
@@ -426,19 +568,29 @@ func crater_k(dir: Vector3) -> float:
 ## [rivers, liquid, small streams, lakes] per planet: water on the wet planets, lava on Ferrum.
 ## Streams are narrow and shallow with a weak current and a stony bed; lakes are deep enough to
 ## swim and dive in (the little pools at the end of some rivers are not).
-const RIVERS := {"aquora": [7, "water", 9, 2], "verdis": [6, "water", 12, 3], "ferrum": [4, "lava", 0, 0], "glacia": [3, "water", 5, 0],
+## (Dec 26: rebuilt. A river used to wander on for half a kilometre, over its own bed and those of
+## others: several sheets of water hung over each other. Now every river runs down to a lake, the sea, a
+## bigger river or a pool of its own, smoothly curved, and at every place there is exactly ONE water
+## level - _water_q works it out for the ground, the picture, the current and whoever wades in it.)
+const RIVERS := {"aquora": [7, "water", 9, 2], "verdis": [5, "water", 8, 5], "ferrum": [4, "lava", 0, 0], "glacia": [3, "water", 5, 0],
 	"mycelia": [4, "water", 7, 2]}
 var lakes: Array = []            # {c: centre direction, r: radius (m), surf: water height, depth}
 const LAKE_DEPTH := 3.4
 const RIVER_CELL := 8.0
-var rivers: Array = []           # {pts: dirs, surf: water surface heights, w: half widths, liquid, pool}
-var river_hash := {}             # cell -> [[river, segment], ...]
+const POOL_DEPTH := 0.55
+const LAKE_ID := 1000            # bodies of water: 0.. = rivers (with their pool), 1000.. = lakes
+var rivers: Array = []           # {pts: dirs, surf: water surface heights, w: half widths, along: metres, liquid, pool}
+var river_hash := {}             # cell -> [[river, segment], ...]  (segment -1: the pool at its end)
 var river_liquid := "water"
-var _tracing := false
+var _pt_map := {}                # (while tracing) 4 m cell -> [river, point]
 
 
 func _rkey(p: Vector3) -> Vector3i:
 	return Vector3i(floori(p.x / RIVER_CELL), floori(p.y / RIVER_CELL), floori(p.z / RIVER_CELL))
+
+
+func _pkey(p: Vector3) -> Vector3i:
+	return Vector3i(floori(p.x * 0.25), floori(p.y * 0.25), floori(p.z * 0.25))
 
 
 ## Follows the land downhill from high places to the sea (or into a pool), then carves the bed.
@@ -452,29 +604,37 @@ func _trace_rivers() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(pid) + 1717
 	_make_lakes(rng, int(cfg[3]) if cfg.size() > 3 else 0)
-	_tracing = true
 	var n_rivers := int(cfg[0])
 	var n_streams := int(cfg[2]) if cfg.size() > 2 else 0
 	var tries := 0
-	while rivers.size() < n_rivers + n_streams and tries < 700:
+	_pt_map.clear()
+	var found: Array = []        # (the hash stays empty while tracing: the land is still untouched)
+	while found.size() < n_rivers + n_streams and tries < 900:
 		tries += 1
 		var d := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
-		if d.angle_to(flat_dir) * radius < 45.0:
+		if d.angle_to(flat_dir) * radius < 40.0:
 			continue
 		if has_valley and absf(valley_coords(d).y) < v_len * 0.6 + 25.0 and absf(valley_coords(d).x) < 40.0:
 			continue
-		var stream := rivers.size() >= n_rivers
+		var stream := found.size() >= n_rivers
 		var h := height(d)
 		var high := (water + 5.0) if water > -900.0 else float(conf.get("amp", 8.0)) * 0.35
 		if stream:
 			high = (water + 2.5) if water > -900.0 else float(conf.get("amp", 8.0)) * 0.1
-		if h < high or slope(d) > 0.5 or lake_surface(d) > -INF:
+		if h < high or slope(d) > 0.5 or lake_surface(d) > -INF or _met(d * radius, 9.0, found).size() > 0:
 			continue
-		var riv := _trace_one(d, rng, 0.85 if stream else 2.4)
-		if not riv.is_empty():
-			riv["stream"] = stream
-			rivers.append(riv)
-	_tracing = false
+		var riv := _trace_one(d, rng, stream, found)
+		if riv.is_empty():
+			continue
+		riv["stream"] = stream
+		var ps: Array = riv["pts"]
+		for k in ps.size():
+			var key0 := _pkey((ps[k] as Vector3) * radius)
+			if not _pt_map.has(key0):
+				_pt_map[key0] = [found.size(), k]
+		found.append(riv)
+	_pt_map.clear()
+	rivers = found
 	# spatial hash: which river segments are near each 8 m cell
 	for ri in rivers.size():
 		var rv: Dictionary = rivers[ri]
@@ -483,86 +643,141 @@ func _trace_rivers() -> void:
 		for si in pts.size() - 1:
 			var a: Vector3 = pts[si] * radius
 			var b: Vector3 = pts[si + 1] * radius
-			var reach := float(ws[si]) + 4.5
-			var lo := _rkey(Vector3(minf(a.x, b.x), minf(a.y, b.y), minf(a.z, b.z)) - Vector3.ONE * reach)
-			var hi := _rkey(Vector3(maxf(a.x, b.x), maxf(a.y, b.y), maxf(a.z, b.z)) + Vector3.ONE * reach)
-			for x in range(lo.x, hi.x + 1):
-				for y in range(lo.y, hi.y + 1):
-					for z in range(lo.z, hi.z + 1):
-						var key := Vector3i(x, y, z)
-						if not river_hash.has(key):
-							river_hash[key] = []
-						var lst: Array = river_hash[key]
-						lst.append([ri, si])
+			_hash_box(a.min(b), a.max(b), float(ws[si + 1]) + float(ws[ws.size() - 1]) + 3.2, [ri, si])
 		if bool(rv["pool"]):
 			var e: Vector3 = pts[pts.size() - 1] * radius
-			var pr := float(rv["pool_r"]) + 4.0
-			for x in range(_rkey(e - Vector3.ONE * pr).x, _rkey(e + Vector3.ONE * pr).x + 1):
-				for y in range(_rkey(e - Vector3.ONE * pr).y, _rkey(e + Vector3.ONE * pr).y + 1):
-					for z in range(_rkey(e - Vector3.ONE * pr).z, _rkey(e + Vector3.ONE * pr).z + 1):
-						var key2 := Vector3i(x, y, z)
-						if not river_hash.has(key2):
-							river_hash[key2] = []
-						var lst2: Array = river_hash[key2]
-						lst2.append([ri, -1])
+			_hash_box(e, e, float(rv["pool_r"]) + float(ws[ws.size() - 1]) + 3.2, [ri, -1])
 
 
-func _trace_one(start: Vector3, rng: RandomNumberGenerator, max_w := 2.4) -> Dictionary:
+func _hash_box(lo0: Vector3, hi0: Vector3, reach: float, what: Array) -> void:
+	var lo := _rkey(lo0 - Vector3.ONE * reach)
+	var hi := _rkey(hi0 + Vector3.ONE * reach)
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				var key := Vector3i(x, y, z)
+				if not river_hash.has(key):
+					river_hash[key] = []
+				(river_hash[key] as Array).append(what)
+
+
+## (while tracing) The point of an earlier river closest to p, within `reach` metres: [river, point]
+func _met(p: Vector3, reach: float, found: Array) -> Array:
+	var best := []
+	var bd := reach
+	var c := _pkey(p)
+	var n := ceili(reach * 0.25)
+	for x in range(-n, n + 1):
+		for y in range(-n, n + 1):
+			for z in range(-n, n + 1):
+				var e: Array = _pt_map.get(c + Vector3i(x, y, z), [])
+				if e.is_empty():
+					continue
+				var o: Vector3 = ((found[int(e[0])] as Dictionary)["pts"] as Array)[int(e[1])]
+				var d := p.distance_to(o * radius)
+				if d < bd:
+					bd = d
+					best = e
+	return best
+
+
+func _trace_one(start: Vector3, rng: RandomNumberGenerator, stream: bool, found: Array) -> Dictionary:
 	var step := 2.0
+	var max_w := 1.0 if stream else 3.3
 	var d := start
 	var flow := Vector3.ZERO
 	var pts: Array = [d]
 	var h := height(d)
-	var surfs: Array = [h - 0.3]
-	var ws: Array = [0.5 if max_w > 1.0 else 0.3]
+	var low := h
 	var stuck := 0
-	var to_lake := false
-	var to_sea := false
-	for i in 240:
-		var up := d
-		var t1 := up.cross(Vector3.UP if absf(up.y) < 0.9 else Vector3.RIGHT).normalized()
-		var t2 := up.cross(t1)
+	var pool := true
+	var base := -INF             # the level of the water it runs into
+	for i in (70 if stream else 115):
+		var b := surface_basis(d, 0.0)
 		var best := Vector3.ZERO
-		var best_h := INF
-		for k in 10:
-			var a := k * TAU / 10.0
-			var dirv := t1 * cos(a) + t2 * sin(a)
-			if flow != Vector3.ZERO and dirv.dot(flow) < 0.2:
+		var best_s := INF
+		var best_h := 0.0
+		for k in 16:
+			var a := k * TAU / 16.0
+			var dirv := b.x * cos(a) + b.z * sin(a)
+			var turn := 1.0 if flow == Vector3.ZERO else dirv.dot(flow)
+			if turn < 0.5:
 				continue                       # rivers don't turn sharply
 			var nd := (d + dirv * step / radius).normalized()
-			var nh := height(nd) + rng.randf() * 0.05
-			if nh < best_h:
+			var nh := height(nd)
+			var sc := nh + (1.0 - turn) * 0.45 + rng.randf() * 0.04
+			if sc < best_s:
+				best_s = sc
 				best_h = nh
 				best = nd
 		if best == Vector3.ZERO:
 			break
-		if best_h > h + 0.05:
-			stuck += 1
-		else:
-			stuck = 0
-		if stuck > 14:
-			break                              # a basin: the river ends in a pool here
 		flow = (best - d).normalized()
 		d = best
 		if d.angle_to(flat_dir) * radius < 20.0:
 			return {}                          # never through the landing place
+		if not refuge.is_empty() and d.angle_to(refuge[1]) * radius < float(refuge[2]) * 1.7:
+			return {}                          # nor through the refuge
 		h = best_h
-		var prev := float(surfs[surfs.size() - 1])
-		# the water surface only goes down; cut deeper where the land rises a little
-		var surf := minf(prev - 0.012, h - 0.25)
+		stuck = stuck + 1 if h > low + 0.02 else 0
+		low = minf(low, h)
+		if stuck > (6 if stream else 12) or h > low + (0.9 if stream else 1.25):
+			for q in mini(stuck, pts.size() - 2):
+				pts.pop_back()                 # a basin: the river ends in a pool at its lowest place
+			break
+		# its own bed again: it ends here
+		var again := false
+		for q in range(0, pts.size() - 9):
+			if (pts[q] as Vector3).distance_to(d) * radius < 7.0:
+				again = true
+				break
+		if again:
+			break
 		pts.append(d)
-		surfs.append(surf)
-		ws.append(minf((0.55 + i * 0.012) if max_w > 1.0 else (0.3 + i * 0.005), max_w))
-		if water > -900.0 and surf < water - 0.4:
-			to_sea = true
+		if water > -900.0 and h < water - 0.6:
+			pool = false                       # the sea
+			base = water - 0.35
 			break
-		if lake_surface(d) > -INF:
-			to_lake = true                     # it flows into a lake
+		var ls := lake_surface(d)
+		if ls > -INF:
+			pool = false                       # it flows into a lake
+			base = ls
 			break
-	if pts.size() < (25 if max_w > 1.0 else 15):
+		var m := _met(d * radius, 5.0, found)
+		if not m.is_empty():
+			var o: Dictionary = found[int(m[0])]
+			pts.append((o["pts"] as Array)[int(m[1])])
+			pool = false                       # it flows into another river
+			base = float((o["surf"] as Array)[int(m[1])])
+			break
+	if pts.size() < (12 if stream else 24):
 		return {}
-	var pool := not to_sea and not to_lake
-	return {"pts": pts, "surf": surfs, "w": ws, "liquid": river_liquid, "pool": pool, "pool_r": 3.5 + rng.randf() * 2.5}
+	# soft curves instead of corners
+	for it in 5:
+		var was := pts.duplicate()
+		for i in range(1, pts.size() - 1):
+			pts[i] = ((was[i - 1] as Vector3) + (was[i] as Vector3) * 2.0 + (was[i + 1] as Vector3)).normalized()
+	# the water only goes down; where it would have to cut deep into rising land, it ends in a pool
+	var surfs: Array = []
+	var ws: Array = []
+	var along: Array = []
+	var s := INF
+	for i in pts.size():
+		var hi := height(pts[i])
+		s = minf(s - 0.012, hi - 0.25)
+		if hi - s > 1.5 and i > (10 if stream else 20) and base == -INF:
+			pts = pts.slice(0, i)
+			break
+		surfs.append(s)
+		ws.append(minf((0.45 + i * 0.016) if stream else (0.7 + i * 0.045), max_w))
+		along.append(0.0 if i == 0 else float(along[i - 1]) + (pts[i] as Vector3).distance_to(pts[i - 1]) * radius)
+	if base > -INF:
+		if float(surfs[0]) < base + 0.3:
+			return {}
+		for i in surfs.size():
+			surfs[i] = maxf(float(surfs[i]), base + 0.004 * (surfs.size() - 1 - i))
+	return {"pts": pts, "surf": surfs, "w": ws, "along": along, "liquid": river_liquid, "pool": pool,
+		"pool_r": (2.6 if stream else 4.5) + rng.randf() * 2.5}
 
 
 # ================================================================== lakes
@@ -570,11 +785,13 @@ func _trace_one(start: Vector3, rng: RandomNumberGenerator, max_w := 2.4) -> Dic
 ## water level is just under the lowest point of the land around, so the lake never spills.
 func _make_lakes(rng: RandomNumberGenerator, count: int) -> void:
 	var tries := 0
-	while lakes.size() < count and tries < 300:
+	while lakes.size() < count and tries < 400:
 		tries += 1
 		var d := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
 		var r := rng.randf_range(11.0, 19.0)
-		if d.angle_to(flat_dir) * radius < 40.0 + r:
+		if d.angle_to(flat_dir) * radius < 32.0 + r:
+			continue
+		if not refuge.is_empty() and d.angle_to(refuge[1]) * radius < float(refuge[2]) * 1.6 + r + 4.0:
 			continue
 		if has_valley and absf(valley_coords(d).y) < v_len * 0.6 + 30.0 and absf(valley_coords(d).x) < 45.0:
 			continue
@@ -601,182 +818,228 @@ func _make_lakes(rng: RandomNumberGenerator, count: int) -> void:
 			highest = maxf(highest, hq)
 		if highest - lowest > 5.0:
 			continue                           # too steep around: it would be a wall on one side
-		lakes.append({"c": d, "r": r, "surf": lowest - 0.3, "depth": LAKE_DEPTH * rng.randf_range(0.8, 1.1)})
+		lakes.append({"c": d, "r": r, "surf": lowest - 0.3, "depth": LAKE_DEPTH * rng.randf_range(0.8, 1.1), "seed": rng.randf() * TAU})
 
 
-## Lowers the ground into the lakes (a bowl with gently sloping shores)
-func _lake_carve(dir: Vector3, h: float) -> float:
-	for lk: Dictionary in lakes:
-		var c: Vector3 = lk["c"]
-		var dd := acos(clampf(dir.dot(c), -1.0, 1.0)) * radius
-		var r := float(lk["r"])
-		if dd > r + 6.0:
+# ---- one answer for everybody: the nearest body of water and the next one beside it
+class Wet:
+	var id := -1                 # river, or 1000 + lake
+	var e := INF                 # how far outside its edge (m; < 0 = in the water)
+	var w := 1.0                 # half width / radius
+	var lvl := 0.0               # height of the water
+	var deep := 0.0              # depth in the middle
+	var drop := 0.0              # how steeply it runs (m per m)
+	var along := 0.0             # metres from the spring
+	var side := 0.0              # metres to the right of the middle
+	var tang := Vector3.ZERO     # which way it runs
+	var bank := 3.0              # how wide the slope down to it is
+
+var _aw := {}
+var _al := {}
+var q1 := Wet.new()
+var q2 := Wet.new()
+var q_lvl := 0.0                 # the water level here (both together, without a step between them)
+
+
+## Shore of a lake: no perfect circle
+func lake_edge(lk: Dictionary, d: Vector3) -> float:
+	var c: Vector3 = lk["c"]
+	var r := float(lk["r"])
+	var dist := acos(clampf(d.dot(c), -1.0, 1.0)) * radius
+	if dist > r * 1.2 + 8.0:
+		return INF
+	var b := surface_basis(c, 0.0)
+	var a := atan2(d.dot(b.z), d.dot(b.x)) + float(lk.get("seed", 0.0))
+	return dist - r * (0.93 + 0.055 * sin(a * 2.0) + 0.045 * sin(a * 3.0 + 1.7) + 0.02 * sin(a * 7.0 + 0.6))
+
+
+## Finds them for a point p on the planet's zero sphere. False: no water within a few metres
+func _water_q(p: Vector3) -> bool:
+	q1.e = INF
+	q2.e = INF
+	q1.id = -1
+	q2.id = -1
+	if not lakes.is_empty():
+		var d := p / radius
+		for li in lakes.size():
+			var lk: Dictionary = lakes[li]
+			if d.dot(lk["c"]) < 0.9:
+				continue
+			var le := lake_edge(lk, d)
+			if le < 6.0:
+				var q := _slot(LAKE_ID + li, le)
+				if q != null:
+					q.w = float(lk["r"])
+					q.lvl = float(lk["surf"])
+					q.deep = float(lk["depth"])
+					q.drop = 0.0
+					var c: Vector3 = lk["c"]
+					var b := surface_basis(c, 0.0)
+					q.along = p.dot(b.x)
+					q.side = p.dot(b.z)
+					q.tang = b.x
+					q.bank = 6.0
+	var list: Array = river_hash.get(_rkey(p), [])
+	_aw.clear()
+	_al.clear()
+	for e: Array in list:
+		var ri: int = e[0]
+		var si: int = e[1]
+		var rv: Dictionary = rivers[ri]
+		var pts: Array = rv["pts"]
+		var surfs: Array = rv["surf"]
+		var ws: Array = rv["w"]
+		var bank := 2.5 + float(ws[ws.size() - 1])      # (the same along the whole river: no step in its banks)
+		if si < 0:
+			var ce: Vector3 = pts[pts.size() - 1]
+			var pr := float(rv["pool_r"])
+			var pe := p.distance_to(ce * radius) - pr
+			if pe < bank:
+				var pw := exp(-4.0 * pe)
+				_aw[ri] = float(_aw.get(ri, 0.0)) + pw
+				_al[ri] = float(_al.get(ri, 0.0)) + pw * float(surfs[surfs.size() - 1])
+				var q := _slot(ri, pe)
+				if q != null:
+					q.w = pr
+					q.lvl = float(surfs[surfs.size() - 1])
+					q.deep = POOL_DEPTH
+					q.drop = 0.0
+					q.tang = ((ce - (pts[pts.size() - 2] as Vector3)) as Vector3).normalized()
+					var off := p - ce * radius
+					q.along = float((rv["along"] as Array)[pts.size() - 1]) + off.dot(q.tang)
+					q.side = off.dot(ce.cross(q.tang))
+					q.bank = bank
 			continue
-		var sf := float(lk["surf"])
-		if dd < r:
-			var q := dd / r
-			var bowl := sf - float(lk["depth"]) * pow(1.0 - q * q, 0.7) - 0.05
-			h = minf(h, bowl)
-		else:
-			h = minf(h, lerpf(sf + 0.08, h, smoothstep(r, r + 6.0, dd)))
-	return h
+		var a: Vector3 = pts[si] * radius
+		var ab: Vector3 = (pts[si + 1] as Vector3) * radius - a
+		var l2 := maxf(ab.length_squared(), 0.0001)
+		var t := clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+		var w := lerpf(float(ws[si]), float(ws[si + 1]), t)
+		var off2 := p - a - ab * t
+		var ed := off2.length() - w
+		if ed > bank:
+			continue
+		# (inside a bend, or where it runs into its pool, several parts of it are equally near: their levels
+		# flow together)
+		var here := lerpf(float(surfs[si]), float(surfs[si + 1]), t)
+		var ow := exp(-4.0 * ed)
+		_aw[ri] = float(_aw.get(ri, 0.0)) + ow
+		_al[ri] = float(_al.get(ri, 0.0)) + ow * here
+		var q3 := _slot(ri, ed)
+		if q3 != null:
+			var l := sqrt(l2)
+			q3.w = w
+			q3.lvl = here
+			q3.deep = 0.18 + w * 0.13
+			q3.drop = (float(surfs[si]) - float(surfs[si + 1])) / l
+			q3.along = float((rv["along"] as Array)[si]) + t * l
+			q3.tang = ab / l
+			q3.side = off2.dot((pts[si] as Vector3).cross(q3.tang))
+			q3.bank = bank
+	if q1.id < 0:
+		return false
+	if _aw.has(q1.id):
+		q1.lvl = float(_al[q1.id]) / float(_aw[q1.id])
+	if q2.id >= 0 and _aw.has(q2.id):
+		q2.lvl = float(_al[q2.id]) / float(_aw[q2.id])
+	q_lvl = q1.lvl
+	_dry = smoothstep(0.0, q1.bank, q1.e)
+	if q2.id >= 0:
+		# (each counts as much as it still shapes the land here: no step where one of them ends)
+		var s2 := smoothstep(0.0, q2.bank, q2.e)
+		var c2 := 0.5 * clampf(1.0 - (q2.e - q1.e) / 1.8, 0.0, 1.0)
+		var g2 := c2 * (1.0 - s2)
+		var g1 := (1.0 - c2) * (1.0 - _dry) + 0.00001
+		q_lvl = lerpf(q1.lvl, q2.lvl, g2 / (g1 + g2))
+		_dry *= s2
+	return true
+
+
+var _dry := 1.0                  # 0 = at the water's edge .. 1 = the land as it is
+
+
+## The place for body `id` at edge distance e: it is the nearest, the second or not interesting (null)
+func _slot(id: int, e: float) -> Wet:
+	if id == q1.id:
+		if e >= q1.e:
+			return null
+		q1.e = e
+		return q1
+	if id == q2.id:
+		if e >= q2.e:
+			return null
+		if e >= q1.e:
+			q2.e = e
+			return q2
+	elif e >= q2.e:
+		return null
+	if e < q1.e:
+		var x := q2
+		q2 = q1
+		q1 = x
+		q1.id = id
+		q1.e = e
+		return q1
+	q2.id = id
+	q2.e = e
+	return q2
+
+
+## How deep the bed lies under the water level inside one of them
+static func _bed(q: Wet) -> float:
+	if q.id < 0 or q.e >= 0.0:
+		return 0.0
+	var x := clampf(1.0 + q.e / q.w, 0.0, 1.0)
+	return q.deep * (pow(1.0 - x * x, 0.7) if q.id >= LAKE_ID else 1.0 - x * x)
+
+
+## Lowers the ground into the bed, with banks: the land always comes down (or up) to the water's edge,
+## so the water nowhere hangs in the air
+func _water_carve(p: Vector3, h: float) -> float:
+	if not _water_q(p):
+		return h
+	if q1.e < 0.0:
+		return q_lvl - maxf(_bed(q1), _bed(q2)) + 0.07 * smoothstep(-0.5, 0.0, q1.e)
+	return lerpf(q_lvl + 0.07, h, _dry)
 
 
 ## Water level of a lake at dir, or -INF outside the lakes
 func lake_surface(dir: Vector3) -> float:
 	var d := dir.normalized()
 	for lk: Dictionary in lakes:
-		var c: Vector3 = lk["c"]
-		if acos(clampf(d.dot(c), -1.0, 1.0)) * radius < float(lk["r"]):
+		if d.dot(lk["c"]) > 0.9 and lake_edge(lk, d) < 0.0:
 			return float(lk["surf"])
 	return -INF
 
 
 ## Any open water surface here: river, stream, pool or lake (not the sea). -INF if none.
 func water_surface(dir: Vector3) -> float:
-	var ls := lake_surface(dir)
-	if ls > -INF:
-		return ls
-	return river_surface(dir) if not rivers.is_empty() else -INF
+	return q_lvl if _water_q(dir.normalized() * radius) and q1.e < 0.0 else -INF
 
 
 ## How far the nearest river / stream / pool / lake edge is (m): < 0 inside the water,
 ## > 0 on land. INF when no water is near (within about 6 m).
 func water_edge(dir: Vector3) -> float:
-	var d := dir.normalized()
-	var best := INF
-	for lk: Dictionary in lakes:
-		var c: Vector3 = lk["c"]
-		var dl := acos(clampf(d.dot(c), -1.0, 1.0)) * radius - float(lk["r"])
-		if dl < 6.0:
-			best = minf(best, dl)
-	if rivers.is_empty():
-		return best
-	var p := d * radius
-	var key := _rkey(p)
-	if not river_hash.has(key):
-		return best
-	for e: Array in river_hash[key]:
-		var rv: Dictionary = rivers[int(e[0])]
-		var si := int(e[1])
-		var pts: Array = rv["pts"]
-		if si < 0:
-			var ce: Vector3 = pts[pts.size() - 1]
-			best = minf(best, acos(clampf(d.dot(ce), -1.0, 1.0)) * radius - float(rv["pool_r"]))
-			continue
-		var a: Vector3 = pts[si] * radius
-		var b: Vector3 = pts[si + 1] * radius
-		var ab := b - a
-		var t := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
-		var ws: Array = rv["w"]
-		best = minf(best, p.distance_to(a + ab * t) - lerpf(float(ws[si]), float(ws[si + 1]), t))
-	return best
+	return q1.e if _water_q(dir.normalized() * radius) else INF
 
 
 ## The current of a river / stream at dir (m/s, along the ground). Streams flow gently,
 ## faster where they run steeply; pools and lakes are still.
 func river_flow(dir: Vector3) -> Vector3:
-	if rivers.is_empty():
+	var u := dir.normalized()
+	if rivers.is_empty() or not _water_q(u * radius) or q1.e >= 0.0 or q1.id >= LAKE_ID or q1.drop <= 0.0:
 		return Vector3.ZERO
-	var p := dir.normalized() * radius
-	var key := _rkey(p)
-	if not river_hash.has(key):
-		return Vector3.ZERO
-	for e: Array in river_hash[key]:
-		var rv: Dictionary = rivers[int(e[0])]
-		var si := int(e[1])
-		if si < 0:
-			continue
-		var pts: Array = rv["pts"]
-		var surfs: Array = rv["surf"]
-		var a: Vector3 = pts[si] * radius
-		var b: Vector3 = pts[si + 1] * radius
-		var ab := b - a
-		var t := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
-		var ws: Array = rv["w"]
-		var w := lerpf(float(ws[si]), float(ws[si + 1]), t)
-		var dist := p.distance_to(a + ab * t)
-		if dist < w:
-			var drop := (float(surfs[si]) - float(surfs[si + 1])) / maxf(ab.length(), 0.1)
-			var spd := (0.35 if bool(rv.get("stream", false)) else 0.6) + clampf(drop * 8.0, 0.0, 1.4)
-			# slower near the banks
-			spd *= 1.0 - (dist / w) * (dist / w) * 0.6
-			var u := dir.normalized()
-			var fl := ab - u * ab.dot(u)
-			return fl.normalized() * spd
-	return Vector3.ZERO
-
-
-## Lowers the ground into the river's bed (water surface minus a shallow depth), with banks
-func _river_carve(dir: Vector3, p: Vector3, h: float) -> float:
-	if _tracing:
-		return h
-	var key := _rkey(p)
-	if not river_hash.has(key):
-		return h
-	for e: Array in river_hash[key]:
-		var rv: Dictionary = rivers[int(e[0])]
-		var si := int(e[1])
-		var pts: Array = rv["pts"]
-		var surfs: Array = rv["surf"]
-		if si < 0:
-			# the pool at the river's end: a round, flat-bottomed basin
-			var ce: Vector3 = pts[pts.size() - 1]
-			var pr := float(rv["pool_r"])
-			var dd := acos(clampf(dir.dot(ce), -1.0, 1.0)) * radius
-			var sf := float(surfs[surfs.size() - 1])
-			if dd < pr:
-				h = minf(h, sf - 0.35 * (1.0 - (dd / pr) * (dd / pr)) - 0.04)
-			elif dd < pr + 3.0:
-				h = minf(h, lerpf(sf + 0.05, h, smoothstep(pr, pr + 3.0, dd)))
-			continue
-		var a: Vector3 = pts[si] * radius
-		var b: Vector3 = pts[si + 1] * radius
-		var ab := b - a
-		var t := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
-		var dist := p.distance_to(a + ab * t)
-		var ws: Array = rv["w"]
-		var w := lerpf(float(ws[si]), float(ws[si + 1]), t)
-		var bank := 2.5 + w
-		if dist > w + bank:
-			continue
-		var sf2 := lerpf(float(surfs[si]), float(surfs[si + 1]), t)
-		var depth := 0.16 + w * 0.05
-		if dist < w:
-			var q := dist / w
-			# the bed itself is shaped exactly (fills small dips too, so the water never floats)
-			h = sf2 - depth * (1.0 - q * q) + 0.06 * smoothstep(0.75, 1.0, q)
-		else:
-			h = minf(h, lerpf(sf2 + 0.06, h, smoothstep(w, w + bank, dist)))
-	return h
+	var spd := (0.35 if bool((rivers[q1.id] as Dictionary).get("stream", false)) else 0.6) + clampf(q1.drop * 4.0, 0.0, 1.4)
+	var x := 1.0 + q1.e / q1.w
+	spd *= 1.0 - x * x * 0.6                   # slower near the banks
+	return (q1.tang - u * q1.tang.dot(u)).normalized() * spd
 
 
 ## Water surface height of a river / pool at dir, or -INF when not in one
 func river_surface(dir: Vector3) -> float:
-	if rivers.is_empty():
+	if rivers.is_empty() or not _water_q(dir.normalized() * radius) or q1.e >= 0.0 or q1.id >= LAKE_ID:
 		return -INF
-	var p := dir.normalized() * radius
-	var key := _rkey(p)
-	if not river_hash.has(key):
-		return -INF
-	for e: Array in river_hash[key]:
-		var rv: Dictionary = rivers[int(e[0])]
-		var si := int(e[1])
-		var pts: Array = rv["pts"]
-		var surfs: Array = rv["surf"]
-		if si < 0:
-			var ce: Vector3 = pts[pts.size() - 1]
-			if acos(clampf(dir.normalized().dot(ce), -1.0, 1.0)) * radius < float(rv["pool_r"]):
-				return float(surfs[surfs.size() - 1])
-			continue
-		var a: Vector3 = pts[si] * radius
-		var b: Vector3 = pts[si + 1] * radius
-		var ab := b - a
-		var t := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
-		var ws: Array = rv["w"]
-		if p.distance_to(a + ab * t) < lerpf(float(ws[si]), float(ws[si + 1]), t):
-			return lerpf(float(surfs[si]), float(surfs[si + 1]), t)
-	return -INF
+	return q_lvl
 
 
 ## Cuts the narrow valley: nearly vertical walls, a bumpy floor, closed ends
@@ -1004,7 +1267,68 @@ func vertex_color(d: Vector3, h: float, sl: float) -> Color:
 			col = col.lerp(fresh, smoothstep(0.0, 0.25, ck))
 			col = col.darkened(smoothstep(0.55, 0.95, ck) * 0.15)
 			col.a = minf(col.a, 1.0 - smoothstep(0.0, 0.3, ck))
-	return col
+	# (Dec 23) real light: these colours are what you see on a screen, the ground needs them as
+	# light (before, sand and rock were far too bright - a washed-out planet)
+	var out := col.srgb_to_linear()
+	out.a = col.a
+	veg_out = 0.0
+	if meadow.on:
+		var mk := meadow_k(d, p, h, sl)
+		if mk > 0.0 and not rivers.is_empty() and water_surface(d) > -INF:
+			mk = 0.0
+		if mk > 0.0:
+			var zz := zone_f(d)
+			var mc := meadow.colour(p, zz, meadow_zone_col(d, zz))
+			# from above you look between the blades: the ground under a meadow is darker than its tips
+			out = Color(out.r, out.g, out.b).lerp(Color(mc.r, mc.g, mc.b) * 0.80, mk)
+			out.a = lerpf(col.a, 1.0, mk)
+			veg_out = mk
+	return out
+
+
+## (Dec 23) The meadow: where it grows and its colour (see Meadow.Field). veg_out = how much of
+## the ground is grown over at the place of the last vertex_color()
+var meadow: Meadow.Field
+var veg_out := 0.0
+
+
+## (Dec 26) Nothing grows on the floor of a cave: [its middle (direction), cos of its size, the way out, half
+## its length, half its width (m)]
+var caves: Array = []
+
+
+## How thick the meadow is here (0 .. 1): not on steep ground, bare rock, beaches, in craters
+func meadow_k(d: Vector3, p: Vector3, h: float, sl: float) -> float:
+	var k := meadow.grow(p, sl)
+	if k <= 0.0:
+		return 0.0
+	for e: Array in caves:
+		if d.dot(e[0]) > float(e[1]):
+			var o: Vector3 = (d - e[0]) * radius
+			var z := o.dot(e[2])
+			var x2 := o.length_squared() - z * z
+			k *= smoothstep(0.75, 1.1, sqrt(x2 / (float(e[4]) * float(e[4])) + pow(absf(z / float(e[3])), 4.0)))
+			if k <= 0.0:
+				return 0.0
+	if water > -900.0:
+		if bool(conf.get("island", false)):
+			k *= smoothstep(water + 0.35, water + 0.85, h)
+		else:
+			k *= smoothstep(water + 0.1, water + 0.6, h)
+		if k <= 0.0:
+			return 0.0
+	if rough > 0.0:
+		k *= 1.0 - smoothstep(0.25, 0.6, _outcrop_k(p) * 3.0)
+	if k > 0.0 and not deform.is_empty():
+		k *= 1.0 - smoothstep(0.0, 0.2, crater_k(d))
+	return k
+
+
+func meadow_zone_col(d: Vector3, _z: float) -> Color:
+	if meadow.zone_k <= 0.0:
+		return Color.BLACK
+	return Color(zone_colors(d)[1]).srgb_to_linear()
+
 
 
 func build_mesh() -> MeshInstance3D:

@@ -78,12 +78,23 @@ func _build(model: String) -> void:
 				_p(WorldProps.box(Vector3(0.08, 0.06, rng.randf_range(0.8, 1.6))), _glow(Color("#ffb347"), 2.5),
 					Vector3(rng.randf_range(-0.6, 0.6), rng.randf_range(0.4, 1.0), rng.randf_range(-0.4, 0.4)), Vector3(rng.randf(), rng.randf() * TAU, rng.randf()))
 		"wreck":
-			var brass := WorldProps.std(Color("#b08a4a"), 0.35, 1.0)
-			_p(WorldProps.cyl(0.9, 1.0, 1.8, 16), WorldProps.std(Color("#2a3450"), 0.5, 0.7), Vector3(0, 0.7, 0), Vector3(0.3, 0, 0.2))
-			_p(WorldProps.sphere(0.9, 16, 8, true), brass, Vector3(0.15, 1.55, 0.1), Vector3(0.3, 0, 0.2))
-			_p(WorldProps.torus(0.25, 0.38), brass, Vector3(0.0, 0.9, 0.95), Vector3(PI / 2 - 0.3, 0, 0))
-			_p(WorldProps.cyl(0.25, 0.25, 0.05, 16), _glow(Color("#7ff5ff"), 1.5), Vector3(0.0, 0.9, 0.97), Vector3(PI / 2 - 0.3, 0, 0))
-			_p(WorldProps.cyl(0.12, 0.12, 2.2, 8), brass, Vector3(-1.0, 0.3, 0), Vector3(0, 0, 1.2))
+			# (Dec 24) an old landing ball, half sunk, burnt and rusty - the great-grandmother of your capsule
+			var k := Suit.Kit.new()
+			var tl := Suit.at(Vector3(0, 0.62, 0), Vector3(0.30, 0.4, 0.22))
+			k.add(Suit.ball(1.0, 32, 20), Color("#b7b0a0"), Suit.HULL, tl)
+			k.add(Suit.turned([Vector2(1.012, 0.06), Vector2(1.035, 0.04), Vector2(1.035, -0.04), Vector2(1.012, -0.06)], 36), Color("#4c4e4d"), Suit.SHELL, tl)
+			k.add(Suit.turned([Vector2(0.24, 0.0), Vector2(0.26, 0.05), Vector2(0.36, 0.05), Vector2(0.38, 0.0)], 26), Retro.BRASS, Suit.METAL, tl * Suit.at(Vector3(0.0, 0.42, 0.89), Vector3(PI * 0.5 - 0.44, 0, 0)))
+			k.add(Suit.turned([Vector2(0.001, 0.0), Vector2(0.25, 0.0)], 26), Color("#1a1715"), Suit.SHELL, tl * Suit.at(Vector3(0.0, 0.43, 0.905), Vector3(PI * 0.5 - 0.44, 0, 0)))
+			for i in 8:
+				var g := TAU * i / 8.0
+				k.add(Suit.ball(0.026, 8, 6), Suit.GREY, Suit.METAL, tl * Suit.at(Vector3(cos(g) * 0.315, 0.42 + sin(g) * 0.29, 0.93 - sin(g) * 0.13)))
+			for i in 3:
+				k.add(Suit.hose([tl * Vector3(-0.5 + i * 0.5, 0.82, -0.2), tl * Vector3(-0.8 + i * 0.7, 1.5 - i * 0.2, -0.5), tl * Vector3(-1.2 + i * 1.1, 1.2, -0.7)], 0.018, 6), Suit.GREY, Suit.METAL)
+			k.add(Suit.hose([Vector3(-1.9, 0.10, 0.3), Vector3(-1.1, 0.22, 0.1), Vector3(-0.8, 0.45, 0)], 0.09, 10), Retro.ORANGE, Suit.SHELL)
+			var wn := BuildSite.kit_node(k, 1.8)
+			(wn.material_override as ShaderMaterial).set_shader_parameter("scorch", Vector4(0.5, -0.4, 0.3, 1.0))
+			(wn.material_override as ShaderMaterial).set_shader_parameter("wear", 1.25)
+			add_child(wn)
 		"ice_bubble":
 			_p(WorldProps.sphere(1.3, 20, 10), WorldProps.std(Color("#cfefff"), 0.02, 0.1, Color("#5fb8ff"), 0.2, 0.45), Vector3(0, 0.8, 0))
 			spin = Node3D.new()

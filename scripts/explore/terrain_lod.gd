@@ -7,7 +7,7 @@ extends Node3D
 ## A crater rebuilds only the few chunks it touches - never the whole planet.
 
 const PER_FACE := 6
-const LEVELS := [6, 12, 24, 48, 96]       # cells along a chunk
+const LEVELS := [6, 12, 24, 40, 64]       # cells along a chunk (Dec 21: finest 64, was 96 - the planets are small)
 
 var terrain: SphereTerrain
 var mat: Material
@@ -18,11 +18,31 @@ var tick := 0.0
 var size_m := 50.0              # chunk edge length (m)
 var primed := false
 
+## (Dec 26) A piece of ground being worked out on another processor core (it took 2 - 3 ms of every picture
+## while you walked). Only the finished lists come back; the mesh is made of them here.
+class Job:
+	var ci := 0
+	var level := 0
+	var n := 0
+	var f := 0
+	var ii := 0
+	var jj := 0
+	var tr: SphereTerrain
+	var hs := PackedFloat32Array()
+	var arr: Array = []
+	var stop := false
+	var task := -1
+var running: Array[Job] = []
+var spare: Array[SphereTerrain] = []     # minds for the workers that are free
+var version := 0                         # counts up with every piece that changes (the meadow looks at it)
+
 
 func setup(t: SphereTerrain, material: Material, build_all := true) -> void:
 	terrain = t
 	mat = material
 	size_m = t.radius * PI * 0.5 / PER_FACE
+	for q: int in LEVELS:
+		_indices(q)                      # (made here once: the workers only read them)
 	for f in 6:
 		for i in PER_FACE:
 			for j in PER_FACE:
@@ -38,6 +58,18 @@ func setup(t: SphereTerrain, material: Material, build_all := true) -> void:
 
 
 func build_face(f: int) -> void:
+	var kept: Array = Baked.of(terrain.pid, terrain).get("faces", [])
+	if kept.size() == chunks.size():
+		for q in PER_FACE * PER_FACE:
+			var ci := f * PER_FACE * PER_FACE + q
+			var ch: Dictionary = chunks[ci]
+			var mi: MeshInstance3D = ch["mi"]
+			mi.mesh = kept[ci][0]
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			ch["level"] = 0
+			ch["hs"] = kept[ci][1]
+			ch["n"] = LEVELS[0]
+		return
 	for k in PER_FACE * PER_FACE:
 		_build_now(f * PER_FACE * PER_FACE + k, 0)
 
@@ -76,10 +108,18 @@ func _want(ci: int) -> int:
 
 
 ## The camera position (set every frame). The first time, the chunks around it are built at once.
+var gentle := false              # the ground near you comes a little at a time (behind the film of a landing)
+var first: Array = []            # these pieces of it are still missing
+
+
 func update_viewer(p: Vector3) -> void:
 	viewer = p
 	if not primed and p.length() > 1.0:
 		primed = true
+		if gentle:
+			# (all at once the picture stood still for more than a second)
+			first = range(chunks.size()).filter(func(ci: int) -> bool: return _want(ci) >= 2)
+			return
 		for ci in chunks.size():
 			var w := _want(ci)
 			if w >= 2:
@@ -100,6 +140,13 @@ func _update_frame(delta: float) -> void:
 		tick = 0.25
 		_plan()
 	_work()
+
+
+## Is there still a coarse piece where you are going to land?
+func busy() -> bool:
+	while not first.is_empty() and (int(chunks[first[0]]["level"]) >= 2 or _want(first[0]) < 2):
+		first.pop_front()
+	return not first.is_empty() or not jobs.is_empty() or not running.is_empty()
 
 
 ## Which chunks need a different level (nearest first, finer first)
@@ -123,54 +170,89 @@ func _plan() -> void:
 		ch2["queued"] = true
 		ch2["dirty"] = false
 		var n: int = LEVELS[int(e[2])]
-		jobs.append([ci2, int(e[2]), n, PackedFloat32Array(), 0, PackedVector3Array()])
+		var j := Job.new()
+		j.ci = ci2
+		j.level = int(e[2])
+		j.n = n
+		j.f = int(ch2["f"])
+		j.ii = int(ch2["i"])
+		j.jj = int(ch2["j"])
+		jobs.append(j)
 
 
-## A little work every frame, measured by time (not by count), so a slow computer never stalls:
-## first the chunk's heights (row by row), then its vertices and colours (row by row - the
-## colours are the expensive part), then the mesh itself
-const WORK_US := 2800           # µs per frame for the ground
+## Hands the waiting pieces to the workers and puts the finished ones into place: one at a time while you
+## play (a big piece takes a millisecond to hand to the graphics chip), all of them while the planet loads
+var work_us := 2800           # (more than 5000: the loading screen wants it as fast as it goes)
 
 
 func _work() -> void:
-	var t0 := Time.get_ticks_usec()
-	while not jobs.is_empty() and Time.get_ticks_usec() - t0 < WORK_US:
-		var job: Array = jobs[0]
-		var ci := int(job[0])
-		var n := int(job[2])
-		var hs: PackedFloat32Array = job[3]
-		var g := n + 3                         # samples per row, with a border for the normals
-		var row := int(job[4])
-		var ch: Dictionary = chunks[ci]
-		if row < g:
-			# heights and the points they give, row by row
-			var pos: PackedVector3Array = job[5]
-			job[3] = null                      # (no copy of the arrays when appending below)
-			job[5] = null
-			var f := int(ch["f"])
-			var ii := int(ch["i"])
-			var jj := int(ch["j"])
-			var rad := terrain.radius
-			while row < g and Time.get_ticks_usec() - t0 < WORK_US:
-				for gi in g:
-					var d := _dir(f, ii, jj, (gi - 1.0) / n, (row - 1.0) / n)
-					var hh := terrain.height(d)
-					hs.append(hh)
-					pos.append(d * (rad + hh))
-				row += 1
-			job[3] = hs
-			job[4] = row
-			job[5] = pos
-			if row >= g:
-				job.append(_mesh_begin(ci, n, hs, pos))     # job[6]: the mesh being built
+	var loading := work_us > 5000
+	var k := 0
+	while k < running.size():
+		var j := running[k]
+		if not WorkerThreadPool.is_task_completed(j.task):
+			k += 1
 			continue
-		var mb: Dictionary = job[6]
-		while int(mb["row"]) < n + 1 and Time.get_ticks_usec() - t0 < WORK_US:
-			_mesh_row(mb)
-		if int(mb["row"]) >= n + 1:
-			jobs.pop_front()
-			_mesh_end(ci, int(job[1]), mb)
-			ch["queued"] = false
+		WorkerThreadPool.wait_for_task_completion(j.task)
+		running.remove_at(k)
+		spare.append(j.tr)
+		var ch: Dictionary = chunks[j.ci]
+		ch["queued"] = false
+		if j.stop or j.arr.is_empty():
+			ch["dirty"] = true
+			continue
+		_put(j.ci, j.level, j.n, j.hs, j.arr)
+		if jobs.is_empty() and not first.is_empty():
+			tick = 0.0
+		if not loading:
+			break
+	while not jobs.is_empty() and running.size() < (3 if loading else 1):
+		var j2: Job = jobs.pop_front()
+		j2.tr = spare.pop_back() if not spare.is_empty() else terrain.twin()
+		j2.task = WorkerThreadPool.add_task(_build_job.bind(j2), loading, "ground")
+		running.append(j2)
+
+
+## (on another core)
+func _build_job(j: Job) -> void:
+	var g := j.n + 3
+	var hs := PackedFloat32Array()
+	var pos := PackedVector3Array()
+	hs.resize(g * g)
+	pos.resize(g * g)
+	var rad := j.tr.radius
+	for row in g:
+		if j.stop:
+			return
+		for gi in g:
+			var d := _dir(j.f, j.ii, j.jj, (gi - 1.0) / j.n, (row - 1.0) / j.n)
+			var hh := j.tr.height(d)
+			hs[row * g + gi] = hh
+			pos[row * g + gi] = d * (rad + hh)
+	var mb := _mesh_begin(j.tr, j.f, j.ii, j.jj, j.n, hs, pos)
+	while int(mb["row"]) < j.n + 1:
+		if j.stop:
+			return
+		_mesh_row(mb)
+	j.hs = hs
+	j.arr = _arrays(mb)
+
+
+## Nobody works on the ground any more when this returns: before a crater changes the lists, and before the
+## planet is left
+func hold() -> void:
+	for j in running:
+		j.stop = true
+	for j in running:
+		WorkerThreadPool.wait_for_task_completion(j.task)
+		(chunks[j.ci] as Dictionary)["queued"] = false
+		(chunks[j.ci] as Dictionary)["dirty"] = true
+		spare.append(j.tr)
+	running.clear()
+
+
+func _exit_tree() -> void:
+	hold()
 
 
 func _build_now(ci: int, level: int) -> void:
@@ -187,19 +269,16 @@ func _build_now(ci: int, level: int) -> void:
 
 ## Builds the chunk's mesh from its height grid (index = row * (n + 3) + column, border included)
 func _commit(ci: int, level: int, n: int, hs: PackedFloat32Array) -> void:
-	var mb := _mesh_begin(ci, n, hs)
+	var ch: Dictionary = chunks[ci]
+	var mb := _mesh_begin(terrain, int(ch["f"]), int(ch["i"]), int(ch["j"]), n, hs)
 	while int(mb["row"]) < n + 1:
 		_mesh_row(mb)
-	_mesh_end(ci, level, mb)
+	_put(ci, level, n, hs, _arrays(mb))
 
 
-func _mesh_begin(ci: int, n: int, hs: PackedFloat32Array, given := PackedVector3Array()) -> Dictionary:
-	var ch: Dictionary = chunks[ci]
-	var f := int(ch["f"])
-	var ii := int(ch["i"])
-	var jj := int(ch["j"])
+func _mesh_begin(tr: SphereTerrain, f: int, ii: int, jj: int, n: int, hs: PackedFloat32Array, given := PackedVector3Array()) -> Dictionary:
 	var g := n + 3
-	var r := terrain.radius
+	var r := tr.radius
 	var pos := given
 	if pos.size() != g * g:
 		pos = PackedVector3Array()
@@ -217,11 +296,14 @@ func _mesh_begin(ci: int, n: int, hs: PackedFloat32Array, given := PackedVector3
 	norms.resize(n1 * n1)
 	cols.resize(n1 * n1)
 	uvs.resize(n1 * n1)
-	return {"n": n, "hs": hs, "pos": pos, "verts": verts, "norms": norms, "cols": cols, "uvs": uvs, "row": 0}
+	var uv2s := PackedVector2Array()
+	uv2s.resize(n1 * n1)
+	return {"tr": tr, "uv2s": uv2s, "ii": ii, "jj": jj, "n": n, "hs": hs, "pos": pos, "verts": verts, "norms": norms, "cols": cols, "uvs": uvs, "row": 0}
 
 
 ## One row of vertices: position, normal, colour
 func _mesh_row(mb: Dictionary) -> void:
+	var tr: SphereTerrain = mb["tr"]
 	var n := int(mb["n"])
 	var n1 := n + 1
 	var g := n + 3
@@ -237,6 +319,11 @@ func _mesh_row(mb: Dictionary) -> void:
 	mb["norms"] = null
 	mb["cols"] = null
 	mb["uvs"] = null
+	var uv2s: PackedVector2Array = mb["uv2s"]
+	mb["uv2s"] = null
+	var fst := size_m / n
+	var fu0 := float(int(mb["ii"])) * size_m
+	var fv0 := float(int(mb["jj"])) * size_m + row * fst
 	for gi in n1:
 		var k := (row + 1) * g + gi + 1
 		var p := pos[k]
@@ -249,30 +336,29 @@ func _mesh_row(mb: Dictionary) -> void:
 		var o := row * n1 + gi
 		verts[o] = p
 		norms[o] = nrm
-		cols[o] = terrain.vertex_color(d, hs[k], 1.0 - nrm.dot(d))
+		cols[o] = tr.vertex_color(d, hs[k], 1.0 - nrm.dot(d))
 		# (UV.y = 1: a dry hollow below sea level - a crater the sea can't reach - no sea look)
-		uvs[o] = Vector2(0.0, 1.0 if terrain.dry_hollow(d, hs[k]) else 0.0)
+		# (UV.x: how much is grown over; UV2: metres along the cube face, for the ground pictures)
+		uvs[o] = Vector2(tr.veg_out, 1.0 if tr.dry_hollow(d, hs[k]) else 0.0)
+		uv2s[o] = Vector2(fu0 + gi * fst, fv0)
 	# (packed arrays are copied on assignment: put them back)
 	mb["verts"] = verts
 	mb["norms"] = norms
 	mb["cols"] = cols
 	mb["uvs"] = uvs
+	mb["uv2s"] = uv2s
 	mb["row"] = row + 1
 
 
-func _mesh_end(ci: int, level: int, mb: Dictionary) -> void:
-	var ch: Dictionary = chunks[ci]
-	var f := int(ch["f"])
-	var ii := int(ch["i"])
-	var jj := int(ch["j"])
+## The finished lists of a piece, with its skirts
+func _arrays(mb: Dictionary) -> Array:
 	var n := int(mb["n"])
 	var n1 := n + 1
-	var r := terrain.radius
-	var hs: PackedFloat32Array = mb["hs"]
 	var verts: PackedVector3Array = mb["verts"]
 	var norms: PackedVector3Array = mb["norms"]
 	var cols: PackedColorArray = mb["cols"]
 	var uvs: PackedVector2Array = mb["uvs"]
+	var uv2s: PackedVector2Array = mb["uv2s"]
 	# the triangle list only depends on the detail level: made once, then reused
 	var idx := _indices(n)
 	# skirts: a strip hanging down along every edge, hides cracks between different detail levels
@@ -285,13 +371,20 @@ func _mesh_end(ci: int, level: int, mb: Dictionary) -> void:
 			norms.append(norms[vi])
 			cols.append(cols[vi].darkened(0.2))
 			uvs.append(uvs[vi])
+			uv2s.append(uv2s[vi])
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = verts
 	arr[Mesh.ARRAY_NORMAL] = norms
 	arr[Mesh.ARRAY_COLOR] = cols
 	arr[Mesh.ARRAY_TEX_UV] = uvs
+	arr[Mesh.ARRAY_TEX_UV2] = uv2s
 	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+
+func _put(ci: int, level: int, n: int, hs: PackedFloat32Array, arr: Array) -> void:
+	var ch: Dictionary = chunks[ci]
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	var mi: MeshInstance3D = ch["mi"]
@@ -301,8 +394,9 @@ func _mesh_end(ci: int, level: int, mb: Dictionary) -> void:
 	ch["level"] = level
 	ch["hs"] = hs
 	ch["n"] = n
-	var c3 := _dir(f, ii, jj, 0.5, 0.5)
-	ch["centre"] = c3 * (r + terrain.height(c3))
+	version += 1
+	var c3 := _dir(int(ch["f"]), int(ch["i"]), int(ch["j"]), 0.5, 0.5)
+	ch["centre"] = c3 * (terrain.radius + terrain.height(c3))
 
 
 static var _idx_cache := {}

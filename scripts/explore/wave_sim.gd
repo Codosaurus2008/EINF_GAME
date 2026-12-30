@@ -38,8 +38,7 @@ var reset_n := 2                   # steps that still clear the water (start / j
 
 func setup(w: SphereWorld) -> void:
 	world = w
-	var sh := Shader.new()
-	sh.code = SIM_SHADER
+	var sh := ShaderStore.of(SIM_SHADER)
 	for i in 2:
 		var vp := SubViewport.new()
 		vp.size = Vector2i(RES, RES)
@@ -59,8 +58,7 @@ func setup(w: SphereWorld) -> void:
 	(mats[0] as ShaderMaterial).set_shader_parameter("prev", (vps[1] as SubViewport).get_texture())
 	(mats[1] as ShaderMaterial).set_shader_parameter("prev", (vps[0] as SubViewport).get_texture())
 	# the foam layer
-	var fsh := Shader.new()
-	fsh.code = FOAM_SHADER
+	var fsh := ShaderStore.of(FOAM_SHADER)
 	for i in 2:
 		var vp2 := SubViewport.new()
 		vp2.size = Vector2i(RES, RES)

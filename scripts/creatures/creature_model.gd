@@ -51,6 +51,16 @@ const HIT_T := 0.36                  # the moment of an attack when the blow lan
 const AIM_YAW_MAX := 1.15
 
 
+## (Dec 25) While the 2D films of the creatures are taken (CrewFilm) everything moves in whole turns
+## of this many seconds (one or two = `most`), so that the end of the film fits its beginning. 0 = free, as usual
+var loop := 0.0
+var most := 2.0
+
+
+func turns(speed: float) -> float:
+	return speed if loop <= 0.0 else signf(speed) * clampf(roundf(absf(speed) * loop / TAU), 1.0, most) * TAU / loop
+
+
 func play(s: String) -> void:
 	state = s
 	state_t = 0.0
@@ -62,6 +72,17 @@ func play(s: String) -> void:
 
 func _ready() -> void:
 	rng.seed = hash(name) + 11
+
+
+## As if it had just been made (CrewBank: it will be somebody else's body next)
+func at_rest() -> void:
+	transform = Transform3D.IDENTITY
+	visible = true
+	process_mode = Node.PROCESS_MODE_INHERIT
+	aim_at = Vector3.INF
+	loop = 0.0
+	t = rng.randf() * 20.0
+	play("idle")
 
 
 func _process(delta: float) -> void:
@@ -124,7 +145,7 @@ func _weapon(delta: float) -> void:
 			# wind back (raise), strike down through the target, recover
 			a = -1.1 * smoothstep(0.0, 0.3, st) * (1.0 - smoothstep(0.3, HIT_T, st)) + 0.9 * smoothstep(0.3, HIT_T, st) * (1.0 - smoothstep(0.55, 0.95, st))
 		else:
-			a = sin(t * 1.3) * 0.05
+			a = sin(t * turns(1.3)) * 0.05
 		var r_sw: Basis = weapon["rest_swing"]
 		sw.basis = r_sw * Basis(Vector3.RIGHT, a)
 		pitch.basis = r_pitch * Basis(Vector3.RIGHT, aim_pitch * 0.5 + extra_pitch)
@@ -150,13 +171,13 @@ func _duration(s: String) -> float:
 func _body(_delta: float, moving: float) -> void:
 	if body == null:
 		return
-	var breath := sin(t * 1.7)
+	var breath := sin(t * turns(1.7))
 	var pos := body_rest + Vector3(0, breath * 0.012 * size, 0)
 	var rot := Vector3.ZERO
 	if hover > 0.0:
-		pos.y += sin(t * 1.3) * hover
-		rot.x = sin(t * 1.3 + 0.8) * 0.04
-		rot.z = sin(t * 0.9) * 0.03
+		pos.y += sin(t * turns(1.3)) * hover
+		rot.x = sin(t * turns(1.3) + 0.8) * 0.04
+		rot.z = sin(t * turns(0.9)) * 0.03
 	if moving > 0.0:
 		pos.y += absf(sin(gait * PI * 2.0)) * 0.025 * size * moving
 		rot.z += sin(gait * PI * 2.0) * 0.03
@@ -252,13 +273,13 @@ func _chains(moving: float) -> void:
 		var amp := float(c["amp"]) + float(c.get("walk_amp", 0.0)) * moving
 		if state == "special":
 			amp *= 1.8
-		var sp := float(c["speed"]) * (1.0 + moving * 0.5)
+		var sp := turns(float(c["speed"]) * (1.0 + moving * 0.5))
 		for i in n:
 			var node: Node3D = nodes[i]
 			var k := float(i + 1) / n
 			var ph := t * sp - i * float(c["lag"]) + float(c.get("phase", 0.0))
 			var yaw := sin(ph) * amp * k
-			var pitch := cos(ph * 0.7) * amp * 0.35 * k + float(c.get("droop", 0.0)) * k
+			var pitch := cos(ph * (0.7 if loop <= 0.0 else 1.0)) * amp * 0.35 * k + float(c.get("droop", 0.0)) * k
 			if limp:
 				yaw *= 0.2
 				pitch += 0.25 * smoothstep(0.0, 1.0, state_t)
@@ -273,7 +294,7 @@ func _wings(moving: float) -> void:
 		var rb: Basis = w["rest"]
 		var sp := float(w["speed"]) * (1.0 + moving * 0.6)
 		var amp := float(w["amp"])
-		var a := sin(t * sp) * amp
+		var a := sin(t * turns(sp)) * amp
 		match state:
 			"attack": a = lerpf(a, -0.9, sin(clampf(state_t / 0.95, 0.0, 1.0) * PI))
 			"special": a = sin(t * sp * 2.5) * amp * 1.5
@@ -287,7 +308,7 @@ func _arms() -> void:
 		var e: Node3D = a["elbow"]
 		var rs: Basis = a["rest_s"]
 		var re: Basis = a["rest_e"]
-		var sway := sin(t * 1.4 + float(a["side"])) * 0.08
+		var sway := sin(t * turns(1.4) + float(a["side"])) * 0.08
 		var lift := 0.0
 		var bend := 0.0
 		match state:
@@ -305,22 +326,24 @@ func _arms() -> void:
 		var node: Node3D = p[0]
 		var rest: Vector3 = p[1]
 		var dir: Vector3 = p[2]
-		var k := sin(t * float(p[4])) * 0.5 + 0.5
+		var k := sin(t * turns(float(p[4]))) * 0.5 + 0.5
 		if state == "attack":
 			k = smoothstep(0.25, 0.4, state_t) * (1.0 - smoothstep(0.5, 0.9, state_t))
 		node.position = rest + dir * float(p[3]) * k
 
 
 func _head(delta: float) -> void:
-	if head == null:
-		return
 	look_t -= delta
 	if look_t <= 0.0:
 		look_t = rng.randf_range(1.5, 4.0)
 		look_goal = Vector2(rng.randf_range(-0.45, 0.45), rng.randf_range(-0.15, 0.2))
 	look = look.lerp(look_goal, minf(1.0, delta * 2.5))
+	if loop > 0.0:
+		look = Vector2(0.24 * sin(t * turns(0.1)), 0.05 * sin(t * turns(0.1) + 1.0))
+	if head == null:
+		return                       # (a chimera turns its head itself)
 	var yaw := look.x
-	var pitch := look.y + sin(t * 1.7) * 0.03
+	var pitch := look.y + sin(t * turns(1.7)) * 0.03
 	var jaw_open := 0.0
 	match state:
 		"attack":
@@ -340,7 +363,7 @@ func _head(delta: float) -> void:
 		yaw *= 0.3
 	head.basis = head_rest * Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, -pitch)
 	if jaw:
-		jaw.basis = jaw_rest * Basis(Vector3.RIGHT, jaw_open * 0.6 + sin(t * 2.0) * 0.02)
+		jaw.basis = jaw_rest * Basis(Vector3.RIGHT, jaw_open * 0.6 + sin(t * turns(2.0)) * 0.02)
 	# blinking
 	blink_t -= delta
 	var b := 0.0
@@ -364,7 +387,7 @@ func _spin(delta: float) -> void:
 		"defeat": fast = maxf(0.0, 1.0 - state_t)
 	for s: Array in spinners:
 		var node: Node3D = s[0]
-		node.rotate_object_local(s[1], float(s[2]) * fast * delta)
+		node.rotate_object_local(s[1], turns(float(s[2]) * fast) * delta)
 
 
 func _glows(_delta: float) -> void:

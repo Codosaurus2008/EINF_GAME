@@ -73,9 +73,49 @@ var wet := 0.0                 # ground and plants get wet in rain, dry slowly a
 var snow := 0.0                # snow settles on the ground and plants, melts slowly
 
 
+## (Dec 18) each planet's deadly hazard as a weather of its own: never picked by chance, only
+## started by the explore screen's hazard event (start_hazard / end_hazard)
+const HAZARD_KINDS := {
+	"pebble": {"name": "Meteor storm", "wind": 0.9, "fog": 1.8, "dark": 0.45, "particles": {"dust": 1.0, "debris": 1.0}},
+	"glacia": {"name": "Killer blizzard", "wind": 2.0, "fog": 1.6, "dark": 0.65, "particles": {"snow": 1.0, "drift": 1.0}},
+	"mycelia": {"name": "Toxic spore cloud", "wind": 0.3, "fog": 1.6, "dark": 0.3, "damp": 0.9, "particles": {"spores": 1.0, "bloom": 1.0}},
+	"aquora": {"name": "Tsunami storm", "wind": 1.9, "fog": 2.6, "dark": 0.7, "waves": 0.9, "chop": 1.0, "rain": 1.0, "lightning": 0.5, "particles": {"rain": 1.0, "spray": 1.0}},
+	"verdis": {"name": "Monsoon flood", "wind": 1.6, "fog": 2.4, "dark": 0.7, "rain": 1.0, "lightning": 0.6, "particles": {"rain": 1.0}},
+	"ferrum": {"name": "Fire storm", "wind": 1.9, "fog": 1.4, "dark": 0.5, "particles": {"embers": 1.0, "ash": 1.0}},
+	"voltara": {"name": "Electric storm", "wind": 2.0, "fog": 1.6, "dark": 0.85, "lightning": 3.0, "particles": {"rain": 1.0, "sparks": 1.0, "debris": 0.6}},
+	"solara": {"name": "Sandstorm", "wind": 2.0, "fog": 1.8, "dark": 0.35, "haze": 2.0, "particles": {"dust": 1.0, "debris": 1.0}},
+}
+var n_normal := 1                # the normal weathers (the hazard is the extra one after them)
+var hazard_on := false
+var blend_s := 15.0              # seconds a change of weather takes
+
+
+func start_hazard() -> void:
+	if hazard_on or kinds.size() <= n_normal:
+		return
+	hazard_on = true
+	next_index = n_normal
+	blend = 0.0
+	blend_s = 8.0
+	timer = 9999.0
+
+
+func end_hazard() -> void:
+	if not hazard_on:
+		return
+	hazard_on = false
+	next_index = 0
+	blend = 0.0
+	blend_s = 12.0
+	timer = rng.randf_range(70.0, 140.0)
+
+
 func setup(w: Node, planet_id: String, seed_value: int) -> void:
 	world = w
-	kinds = KINDS.get(planet_id, KINDS["pebble"])
+	kinds = (KINDS.get(planet_id, KINDS["pebble"]) as Array).duplicate()
+	n_normal = kinds.size()
+	if HAZARD_KINDS.has(planet_id):
+		kinds.append(HAZARD_KINDS[planet_id])
 	rng.seed = seed_value
 	index = 0
 	next_index = 0
@@ -101,7 +141,7 @@ func set_kind(i: int) -> void:
 
 
 func next_kind() -> void:
-	set_kind(index + 1)
+	set_kind((index + 1) % n_normal)
 
 
 func _process(delta: float) -> void:
@@ -114,11 +154,12 @@ func _update_frame(delta: float) -> void:
 	if kinds.is_empty():
 		return
 	timer -= delta
-	if blend >= 1.0 and timer <= 0.0 and kinds.size() > 1:
-		next_index = (index + 1 + rng.randi() % (kinds.size() - 1)) % kinds.size()
+	if blend >= 1.0 and timer <= 0.0 and n_normal > 1 and not hazard_on:
+		next_index = (mini(index, n_normal - 1) + 1 + rng.randi() % (n_normal - 1)) % n_normal
 		blend = 0.0
+		blend_s = 15.0
 	if blend < 1.0:
-		blend = minf(1.0, blend + delta / 15.0)
+		blend = minf(1.0, blend + delta / blend_s)
 		if blend >= 1.0:
 			index = next_index
 			timer = rng.randf_range(70.0, 140.0)

@@ -32,7 +32,6 @@ var lightning_wait := 6.0
 var flash := 0.0
 var bolt: Node3D = null
 var bolt_light: OmniLight3D = null
-var thunder: AudioStreamPlayer = null
 var base_ambient := 0.6
 var base_sun := 1.0
 
@@ -47,12 +46,73 @@ var daylight := 1.0             # 0 = night .. 1 = day where the viewer is
 var sun_height := 1.0           # sine of the sun's height above the viewer's horizon
 var occupied := false           # held by the Umbra: dark and bad - a red-black sky, weak light, Umbra spires
 var cur_ambient := 0.6
+var amb_c := Color.WHITE         # the colour of the light from all sides, before the sky shapes it (SpaceSky)
+var flash_k := 0.0               # lightning
+var cloud_speed := 0.0
+var cloud_r := 0.0               # radius of the clouds' shell (0: none here)
+var cloud_x := 0.0               # how far they have drifted
+var shade_here := 1.0            # 1 = in the sun .. less in the shadow of a cloud
+
+
+## (Dec 26) The shadows of the clouds: how far these have drifted, and how much shade there is where you stand
+## (the same numbers as Looks.CLOUDF). The shade here dims the sunlight itself, the ground and the plants know
+## the difference between here and there.
+var _cs_t := 0.0
+var _cs_to := 1.0
+func _cloud_shadows(delta: float, v: Vector3) -> void:
+	cloud_x += delta * cloud_speed * 0.16
+	var cv := 2.0
+	var dark := 0.0
+	if cloud_r > 0.0 and sun_height > 0.02:
+		var wd := weather.dark if weather != null else 0.0
+		var gl := smoothstep(0.35, 0.75, wd)
+		cv = (cloud_cover - wd * 0.3 - gl * 0.10) * 0.82 + 0.06
+		dark = 0.52 * smoothstep(0.02, 0.2, sun_height) * (1.0 - gl)
+	_cs_t -= delta
+	if _cs_t <= 0.0:
+		_cs_t = 0.12
+		_cs_to = 1.0
+		if dark > 0.01 and v.length() < cloud_r - 4.0:
+			var b := v.dot(sun_dir)
+			var d := (v + sun_dir * (sqrt(maxf(b * b - v.length_squared() + cloud_r * cloud_r, 0.0)) - b)) / cloud_r
+			var q := d * 0.83 + Vector3(cloud_x, cloud_x * 0.3, cloud_x * 0.7)
+			var k := Looks.noise_at(q) * 0.68 + Looks.noise_at(q * 2.7 + Vector3.ONE * 0.31) * 0.32 - 0.09
+			_cs_to = 1.0 - dark * smoothstep(cv - 0.03, cv + 0.13, k)
+	shade_here = _cs_to if delta <= 0.0 else lerpf(shade_here, _cs_to, minf(1.0, delta * 4.0))
+	cur_sun *= shade_here
+	# the light from above and from below, for the plants
+	var a := env.ambient_light_color.srgb_to_linear() * cur_ambient
+	var sk := Color(biome["sky_top"]).srgb_to_linear().lerp(Color(biome["sky_horizon"]).srgb_to_linear(), 0.45)
+	var m := maxf(sk.r * 0.30 + sk.g * 0.55 + sk.b * 0.15, 0.01)
+	var al := a.r * 0.30 + a.g * 0.55 + a.b * 0.15
+	var s := Vector3(a.r, a.g, a.b).lerp(Vector3(sk.r, sk.g, sk.b) / m * al, 0.45) * 1.06
+	ExploreShaders.set_sky(Vector4(cloud_x, cv, dark, maxf(cloud_r, 10.0)), Vector4(sun_dir.x, sun_dir.y, sun_dir.z, maxf(shade_here, 0.2)), s, Vector3(a.r, a.g, a.b) * 0.5)
 var cur_sun := 1.0
 var terrain_mat: ShaderMaterial
 var water_mat: ShaderMaterial = null   # (ice / lava only; the sea is `water`)
 var ice_marks: IceScratches = null     # scratches the capsule's rods leave in frozen lakes
 var water: WaterSurface = null
 var flood: FloodSim = null       # water on the land (tsunamis, storm surge)
+var storm: StormAir = null       # the air of a disaster (Disasters)
+var storm_side := 1.0
+var storm_from := Vector3.UP
+
+
+## (Dec 26) The monsoon flood: a sea of its own over the whole planet (Verdis), hidden until it comes
+var tide: WaterSurface = null
+var tide_on := false
+const TIDE_LOOK := [Color("#7f8c5e"), Color("#343d25"), Color("#5e6a48")]
+
+
+func tide_r() -> float:
+	return tide.water_r
+
+
+## How much of the storm is at a place: 1 = in the middle of it (or there is none) .. 0 = below it
+func in_storm(p: Vector3) -> float:
+	if storm == null or not is_instance_valid(storm) or storm_side < 0.0:
+		return 1.0
+	return storm.at(p, storm_side, storm_from)
 signal notice(text: String)        # a message for the player (tsunami warnings)
 var terrain_lod: TerrainLOD = null
 var rivers_node: Rivers = null
@@ -63,9 +123,11 @@ var shafts: Array = []
 var weather: Weather
 var base_fog := 0.005
 var cloud_cover := 0.5
+var dry_at := Vector3.ZERO      # you sit in the closed capsule here: no water in there (ZERO: you don't)
+var abyss: MeshInstance3D = null
 var underwater := 0.0           # how deep the camera is under the sea (0 = above water)
 var platforms: Array = []       # mushroom caps you can stand on: {pos (top centre), r, bounce, node, squash, base}
-const PLANT_SCALE := 0.18       # final plant size: grown with the 60 cm explorer (was 0.1)
+const PLANT_SCALE := 0.23       # final plant size: grown with the 60 cm explorer (was 0.1)
 const COVER_SCALE := 0.2        # (old global ground cover - replaced by the streamed ground layer)
 ## ground surface per planet: [glint, ice, wet sheen, rock reflectivity]
 const SURFACE := {"pebble": [0.25, 0.0, 0.0, 0.45], "glacia": [0.8, 0.75, 0.0, 0.6],
@@ -75,7 +137,6 @@ const PLANT_COUNT := 1.6        # more small plants (the streamed ground layer a
 ## Performance switch (F4 in the planet view, for comparing): shadows only nearby, animals
 ## further away update less often, far particle effects pause
 static var optimize := true
-var sfx := {}                   # sound name -> AudioStreamPlayer
 var aurora_mat: ShaderMaterial = null
 var shaft_mat: ShaderMaterial = null
 var mist_mat: ShaderMaterial = null
@@ -87,28 +148,38 @@ var load_k := 0.0               # 0 .. 1 while loading
 var load_text := ""
 var built := false
 var _slice := 0                 # when the current frame's share of loading work started (µs)
-const LOAD_SLICE := 22000       # µs of loading work per frame (the rest: drawing the loading screen)
+const LOAD_SLICE := 26000       # µs of loading work per frame (the rest: the flight there, LoadingScreen)
+var slice_us := LOAD_SLICE      # (less while the film of the landing is already running)
+var busy_us := 0                # work so far, without the pictures in between
+static var slices := false      # (test: which steps are longer than a picture?)
 
 
 func build(planet_id: String) -> void:
 	set_process(false)
 	_slice = Time.get_ticks_usec()
+	_part_done("terrain")
 	await _step(0.02, "Shaping the ground")
 	_b_terrain(planet_id)
 	await _step(0.08, "Shaping the ground")
+	_part_done("ground")
 	_b_ground()
 	for f in 6:
 		terrain_lod.build_face(f)
 		await _step(0.08 + 0.08 * (f + 1) / 6.0, "Shaping the ground")
 	await _step(0.16, "Lighting the sky")
+	_part_done("sky and water")
 	_environment()
+	await _breathe()
 	_sun()
 	_atmosphere()
 	await _step(0.2, "Filling the seas")
 	_water()
-	_b_rivers()
+	await _breathe()
+	await _b_rivers()
+	await _breathe()
 	_clouds()
 	await _step(0.24, "Marking places")
+	_part_done("places")
 	_sites()
 	_objects()
 	if occupied:
@@ -116,19 +187,40 @@ func build(planet_id: String) -> void:
 	await _step(0.28, "Growing plants")
 	var entries: Array = biome["props"]
 	for i in entries.size():
+		_part_done(str(entries[i][0]))
 		await _props_entry(entries[i])
 		await _step(0.28 + 0.42 * float(i + 1) / entries.size(), "Growing plants")
-	_inst_build_all()
+	_part_done("isles")
+	isles = Isles.new()
+	add_child(isles)
+	await isles.setup(self)
+	await _breathe()
+	if terrain.has_valley:
+		_valley_fungi()
+	_part_done("instances")
+	for key: Variant in _inst:
+		_inst_build(key)
+		await _breathe()
 	_free_variants()
+	await _breathe()
+	_part_done("floaters")
 	_floaters()
-	_showcase()
+	await _breathe()
+	_part_done("showcase")
+	await _showcase()
 	await _step(0.72, "Growing plants")
+	_part_done("valley")
 	_b_valley()
 	await _step(0.76, "Waking the animals")
+	_part_done("wildlife")
 	await _wildlife()
 	await _step(0.9, "Weather and stars")
+	_part_done("tail")
 	_b_tail()
 	await _step(1.0, "Ready")
+	_part_done("")
+	build_log.sort_custom(func(x: Array, y: Array) -> bool: return x[1] > y[1])
+	print("BUILD %s: " % pid + ", ".join(build_log.slice(0, 14).map(func(e: Array) -> String: return "%s %.1f" % [e[0], e[1] / 1000.0])))
 	built = true
 	set_process(true)
 
@@ -209,19 +301,43 @@ func warm_up(cam: Camera3D) -> void:
 
 
 ## Progress for the loading screen; gives the screen a frame when this frame's work time is used up
+## (Dec 25: only then - every picture in between costs a sixtieth of a second)
 func _step(k: float, text: String) -> void:
 	load_k = maxf(load_k, k)
 	load_text = text
-	await _breathe(true)
+	await _breathe()
 
 
 ## Inside long loops: pause for a frame only if this frame's share of work is used up
 func _breathe(force := false) -> void:
 	if not is_inside_tree():
 		return
-	if force or Time.get_ticks_usec() - _slice > LOAD_SLICE:
+	if force or Time.get_ticks_usec() - _slice > slice_us:
+		var took := Time.get_ticks_usec() - _slice
+		_work_us += took
+		busy_us += took
+		if slices and took > slice_us + 12000:
+			print("SLICE %s %d ms %s" % [_part, took / 1000, str(get_stack().slice(1, 3).map(func(e: Dictionary) -> String: return "%s:%d" % [e["function"], e["line"]]))])
+		var w0 := Time.get_ticks_usec()
 		await get_tree().process_frame
 		_slice = Time.get_ticks_usec()
+		wait_us += _slice - w0
+
+
+## Where the time of the build goes (written to the log): [part, ms of work without the waiting]
+var _work_us := 0
+var wait_us := 0                # time spent on the pictures of the loading screen in between
+var _part := ""
+var build_log: Array = []
+
+
+func _part_done(next: String) -> void:
+	_work_us += Time.get_ticks_usec() - _slice
+	_slice = Time.get_ticks_usec()
+	if _part != "" and _work_us > 60000:
+		build_log.append([_part, _work_us / 1000])
+	_part = next
+	_work_us = 0
 
 
 func _b_terrain(planet_id: String) -> void:
@@ -229,6 +345,7 @@ func _b_terrain(planet_id: String) -> void:
 	pl = Game.planet(Game.planet_index(pid))
 	biome = Biomes.get_biome(pid)
 	radius = float(biome.get("radius", 110.0)) * SphereTerrain.WORLD_SCALE
+	Fauna.preload_ids(Biomes.planet_species(pid).map(func(e: Array) -> String: return str(e[0])))
 	water_level = float(biome["water_level"])
 	if water_level > -900.0:
 		water_level *= SphereTerrain.FEATURE_SCALE
@@ -242,11 +359,18 @@ func _b_terrain(planet_id: String) -> void:
 	_sun_from_phase()
 	terrain = SphereTerrain.new(pid, biome["terrain"], radius, water_level, landing_dir)
 	var tconf: Dictionary = biome["terrain"]
-	terrain_mat = ExploreShaders.material("terrain", {"detail": SphereTerrain.detail_texture(0.55),
+	var gp0 := Looks.ground_params(pid)
+	gp0.merge({
 		"rock_color": Color(tconf.get("steep", Color.DIM_GRAY)).lightened(0.15), "rock_mix": 0.55,
 		"planet_r": radius, "water_h": water_level, "shore": 1.0 if str(biome["water"]) == "ocean" else 0.0,
-		"roughness": 0.75 if pid == "glacia" else 0.92, "bump": 0.25 if pid == "glacia" else 0.4,
-		"amb_color": biome["ambient"], "amb_day": float(biome["ambient_energy"]) * 0.75, "amb_night": 0.05, "sun_dir": sun_dir})
+		"roughness": 0.75 if pid == "glacia" else 0.92, "bump": float({"glacia": 0.30, "pebble": 0.64, "solara": 0.56, "ferrum": 0.52}.get(pid, 0.42)),
+		"amb_color": Color(biome["ambient"]).lerp(Color.WHITE, 0.35), "amb_day": float(biome["ambient_energy"]) * 1.25, "amb_night": 0.20, "sun_dir": sun_dir})
+	terrain_mat = ExploreShaders.material("terrain", gp0)
+	var ms: Array = RockKit.moss_of(pid)
+	WorldProps.moss_col = Color(Color(ms[0]), float(ms[1]))
+	var mk0: Dictionary = Meadow.KIND.get(pid, {})
+	if mk0.has("glow"):
+		terrain_mat.set_shader_parameter("glow_color", Color(mk0["glow"]) * (0.5 if pid == "mycelia" else (0.8 if pid == "ferrum" else 0.25)))
 	# what the ground is made of: soil matte, rock varied, crystals and ice glinting, wet sheen
 	var surf: Array = SURFACE.get(pid, [0.0, 0.0, 0.0, 0.5])
 	terrain_mat.set_shader_parameter("glint", surf[0])
@@ -260,14 +384,15 @@ func _b_ground() -> void:
 	terrain_lod.name = "Ground"
 	add_child(terrain_lod)
 	terrain_lod.setup(terrain, terrain_mat, false)
+	terrain_lod.gentle = late_spawn
 
 
 func _b_rivers() -> void:
-	if not terrain.rivers.is_empty():
+	if not terrain.rivers.is_empty() or not terrain.lakes.is_empty():
 		rivers_node = Rivers.new()
 		rivers_node.name = "Rivers"
 		add_child(rivers_node)
-		rivers_node.setup(self)
+		await rivers_node.setup(self)
 
 
 func _b_valley() -> void:
@@ -299,6 +424,101 @@ func player_pos() -> Vector3:
 
 
 ## How fast the player is moving (shy animals only run from fast or very close visitors)
+## Can you see from p in direction d (no ground, rock or island in the way, up to `far` m)?
+func ray_free(p: Vector3, d: Vector3, far: float) -> bool:
+	for i in range(1, 13):
+		var k := float(i) / 12.0
+		var q := p + d * far * k * k
+		if q.length() < radius + terrain.height(q.normalized()) - 0.1:
+			return false
+		if isles != null and isles.solid(q):
+			return false
+	for o: Array in obstacles_near(p + d * 3.0):
+		if o.size() > 4:
+			var c: Vector3 = o[0]
+			var near := Geometry3D.get_closest_point_to_segment(c, p, p + d * 14.0)
+			if near.distance_to(c) < float(o[1]) * 0.8:
+				return false
+	return true
+
+
+## (Dec 24) between the animals and you: may they attack you now (on foot, not riding ...)?
+var prey_ok := false
+var mad_count := 0                # animals busy with you right now (never more than two)
+signal warned(w: Wildlife)        # an animal warns you
+signal struck(damage: float, dir: Vector3, w: Wildlife)
+var fruits: Array = []            # thrown by baboons: [node, velocity, damage, age, who]
+
+
+func player_velocity() -> Vector3:
+	return player.vel if player is Explorer else Vector3.ZERO
+
+
+## A baboon throws a fruit at you: a high arc, easy to dodge if you see it coming
+func throw_fruit(from: Vector3, dmg: float, who: Wildlife) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = CMesh.ball(0.085, 14, 9)
+	mi.material_override = WorldProps.std(Color("#d2452c").lerp(Color("#e8a02a"), randf()), 0.45, 0.0)
+	add_child(mi)
+	mi.global_position = from
+	var to := player_pos() + player_pos().normalized() * 1.0 + player_velocity() * 0.35
+	var u := from.normalized()
+	var flat := to - from
+	var rise := flat.dot(u)
+	flat -= u * rise
+	var tt := clampf(flat.length() / 7.5, 0.45, 1.3)
+	fruits.append([mi, flat / tt + u * (rise / tt + 0.5 * 9.0 * tt), dmg, 0.0, who])
+	play_sfx("orb_throw", 0.5, from)
+
+
+func _fly_fruits(delta: float) -> void:
+	for f: Array in fruits.duplicate():
+		var n: Node3D = f[0]
+		var u := n.global_position.normalized()
+		f[1] = (f[1] as Vector3) - u * 9.0 * delta
+		n.global_position += (f[1] as Vector3) * delta
+		n.rotate(Vector3(0.3, 1.0, 0.2).normalized(), delta * 9.0)
+		f[3] = float(f[3]) + delta
+		var head := player_pos() + player_pos().normalized() * 0.9
+		var hit := n.global_position.distance_to(head) < 0.55 and prey_ok
+		if hit:
+			struck.emit(float(f[2]), (f[1] as Vector3).normalized(), f[4] if is_instance_valid(f[4]) else null)
+		if hit or n.global_position.length() < walk_radius(n.global_position) + 0.06 or float(f[3]) > 5.0:
+			Effects.dust(self, n.global_position, u, Color("#c8502c"), 0.35)
+			play_sfx("splash", 0.3, n.global_position)
+			n.queue_free()
+			fruits.erase(f)
+
+
+## Somebody always hears your whistle: a calm animal that can carry you comes from over the hill
+func spawn_mount(near_p: Vector3) -> Wildlife:
+	var ids: Array = []
+	for id: String in species_ids:
+		var sp := Biomes.species(id)
+		if float(sp["size"]) * Wildlife.SCALE >= Wildlife.RIDE_SIZE and str(sp["plan"]) in ["walker", "hopper", "xeno"] and Nature.temper(id, sp) != "danger" \
+				and str(sp.get("genes", {}).get("loc", "legs")) in ["legs", "radial", "crawl"]:
+			ids.append(id)
+	if ids.is_empty():
+		for id: String in species_ids:
+			var sp2 := Biomes.species(id)
+			if float(sp2["size"]) * Wildlife.SCALE >= Wildlife.RIDE_SIZE and str(sp2["plan"]) == "walker":
+				ids.append(id)
+	if ids.is_empty():
+		return null
+	var pick: String = "capybara" if ids.has("capybara") else ids[randi() % ids.size()]
+	var u := near_p.normalized()
+	for k in 40:
+		var b := SphereTerrain.surface_basis(u, randf() * TAU)
+		var p := ground_point(near_p + b.x * randf_range(26.0, 40.0))
+		if terrain.is_dry(p.normalized()) and not walk_blocked(p) and terrain.slope(p.normalized()) < 0.35:
+			var w := Wildlife.new()
+			add_child(w)
+			w.setup(pick, self, p, randi() % 1000)
+			animals.append(w)
+			return w
+	return null
+
+
 func player_speed() -> float:
 	return float(player.call("speed")) if player and player.has_method("speed") else 0.0
 
@@ -319,7 +539,7 @@ func water_radius() -> float:
 
 ## A frozen lake / frozen sea under p (Glacia): the ice sheet, not snow-covered ground
 func is_ice(p: Vector3) -> bool:
-	return str(biome["water"]) == "ice" and terrain.height(p.normalized()) < water_level
+	return str(biome["water"]) == "ice" and terrain.height(p.normalized()) < water_level and not terrain.in_hollow(p)
 
 
 ## Distance from the centre of the surface of liquid water under / over p - the moving sea
@@ -328,6 +548,8 @@ func liquid_surface(p: Vector3) -> float:
 	var u := p.normalized()
 	if str(biome["water"]) == "ocean" and terrain.is_sea(u):
 		return water_radius() + wave_at(p)
+	if tide_on and tide_r() > ground_r(p):
+		return tide_r() + tide.wave_height(p)
 	if flood and flood.depth_at(p) > 0.02:
 		return radius + terrain.height(u) + flood.depth_at(p)
 	if terrain.river_liquid == "water" and (not terrain.rivers.is_empty() or not terrain.lakes.is_empty()):
@@ -357,7 +579,7 @@ func ground_color(p: Vector3) -> Color:
 				return Color(0.9, 0.95, 1.0)
 			"lava":
 				return Color(0.4, 0.25, 0.2)
-	var c := terrain.vertex_color(u, h, 1.0 - terrain.normal_at(u).dot(u))
+	var c := terrain.vertex_color(u, h, 1.0 - terrain.normal_at(u).dot(u)).linear_to_srgb()
 	return Color(c.r, c.g, c.b, 1.0).lightened(0.1)
 
 
@@ -367,6 +589,8 @@ func swim_surface(p: Vector3) -> float:
 	var u := p.normalized()
 	if str(biome["water"]) == "ocean" and terrain.is_sea(u):
 		return water_radius()
+	if tide_on and tide_r() > radius + terrain.height(u) + 0.2:
+		return tide_r()
 	# flood water on the land (a tsunami): deep enough to swim in from about half a metre
 	if flood:
 		var fd := flood.depth_at(p)
@@ -377,6 +601,14 @@ func swim_surface(p: Vector3) -> float:
 		if ls > -INF:
 			return radius + ls
 	return -INF
+
+
+## ... with its waves: the sea and a tsunami lift what floats, a lake lies still
+func water_top(p: Vector3) -> float:
+	var s := swim_surface(p)
+	if s > -INF and (absf(s - water_radius()) < 0.01 or (tide_on and absf(s - tide_r()) < 0.01)):
+		s += wave_at(p)
+	return s
 
 
 ## Depth of the sea or lake at p (0 = none)
@@ -390,7 +622,7 @@ func swim_depth(p: Vector3) -> float:
 ## How the water looks on each planet: [shallow, deep, far away / under water fog]
 const WATER_LOOK := {
 	"aquora": [Color("#4a8a84"), Color("#163448"), Color("#2a4a5e")],   # clear, muted green-blue over the sand of the shallows, deep blue-grey out at sea
-	"verdis": [Color("#5a8c80"), Color("#21485a"), Color("#3a6470")],
+	"verdis": [Color("#8cbb8a"), Color("#286049"), Color("#4a7c60")],   # (Dec 26) the water of Aquora, a little lighter and greener: rainforest
 	"mycelia": [Color("#7a8aa8"), Color("#2a2a4a"), Color("#5a5a78")],
 	"glacia": [Color("#8ab4bc"), Color("#2a5470"), Color("#7896a4")],
 	"voltara": [Color("#6a7a9a"), Color("#1a2236"), Color("#5a6278")],
@@ -402,17 +634,22 @@ func water_look() -> Array:
 
 ## Height of the moving sea surface (waves) above the calm sea level at p (0 without a sea)
 func wave_at(p: Vector3) -> float:
+	if tide_on:
+		return tide.wave_height(p)
 	return water.wave_height(p) if water != null else 0.0
 
 
 ## A ring wave on the sea starting at p. strength 0.05 .. 2.5; size = width of the rings
 ## (0.15 a hand or a small animal, 0.4 the explorer, 1 the capsule, 3 a crash)
 func add_ripple(p: Vector3, strength: float, size := -1.0) -> void:
-	if water == null:
-		return
 	if size < 0.0:
 		size = clampf(strength * 1.2, 0.15, 3.0)
-	water.add_ripple(p, strength, size)
+	if tide_on:
+		tide.add_ripple(p, strength, size)
+	elif water != null:
+		water.add_ripple(p, strength, size)
+	if rivers_node != null:
+		rivers_node.add_ripple(p, strength, size)
 
 
 ## Splash with droplets, spray, ring waves and sound. size: 0.05 a hand .. 0.3 the explorer
@@ -430,30 +667,23 @@ func splash(p: Vector3, size: float) -> void:
 	make_noise(p, clampf(size * 2.0, 0.3, 3.0))
 	if size > 0.6 and str(biome["water"]) == "ocean" and absf(sr - water_radius()) < 0.01:
 		add_ripple(p, clampf(size * 0.3, 0.2, 1.5), clampf(size * 1.4, 0.3, 4.0))
-	play_sfx("splash", clampf(0.2 + size * 0.3, 0.15, 1.0))
+	play_sfx("splash" if size > 0.45 else "swim", clampf(0.2 + size * 0.35, 0.15, 1.0), p, 9.0, clampf(1.25 - size * 0.18, 0.75, 1.2))
 
 
-func play_sfx(sound: String, volume := 1.0) -> void:
-	var path := "res://audio/ambient/%s.wav" % sound
-	if not ResourceLoader.exists(path):
-		return
-	if not sfx.has(sound):
-		var pl2 := AudioStreamPlayer.new()
-		pl2.stream = load(path)
-		add_child(pl2)
-		sfx[sound] = pl2
-	var player_node: AudioStreamPlayer = sfx[sound]
-	player_node.volume_db = linear_to_db(clampf(volume, 0.05, 1.0))
-	player_node.pitch_scale = randf_range(0.9, 1.1)
-	player_node.play()
+## A sound of this planet (Ears); at: where it comes from, near: up to there at full strength (0: the
+## volume already counts the distance)
+var ears: Ears = null
+func play_sfx(sound: String, volume := 1.0, at: Variant = null, near := 7.0, pitch := 1.0) -> void:
+	if ears != null:
+		ears.play(sound, volume, at, near, pitch)
 
 
 # ================================================================== walking helpers
 ## Distance from the centre of the ground a walker stands on (frozen lakes can be walked on)
 func walk_radius(p: Vector3) -> float:
 	var g := ground_r(p)
-	if str(biome["water"]) == "ice":
-		return maxf(g, radius + water_level)
+	if str(biome["water"]) == "ice" and g < radius + water_level and not terrain.in_hollow(p):
+		return radius + water_level
 	return g
 
 
@@ -467,16 +697,18 @@ func walk_blocked(p: Vector3) -> bool:
 	if kind == "ocean":
 		return h < water_level - 0.9 and terrain.is_sea(p.normalized(), h)
 	if kind == "lava":
-		return h < water_level + 0.25
+		return h < water_level + 0.25 and not terrain.in_hollow(p)
 	return false
 
 
 ## Distance from the centre of whatever is below p: ground or the sea / ice / lava
 func floor_radius(p: Vector3) -> float:
 	var g := ground_r(p)
-	if water_level > -900.0 and (str(biome["water"]) != "ocean" or g >= radius + water_level or terrain.is_sea(p.normalized())):
-		return maxf(g, radius + water_level)
-	return g
+	if water_level < -900.0 or g >= radius + water_level:
+		return g
+	if str(biome["water"]) != "ocean":
+		return g if terrain.in_hollow(p) else radius + water_level
+	return radius + water_level if terrain.is_sea(p.normalized()) else g
 
 
 func ground_point(p: Vector3, lift := 0.0) -> Vector3:
@@ -573,7 +805,7 @@ func _low_outline(n: Node3D, d: Vector3) -> Array:
 				xf = p3.transform * xf
 			par = par.get_parent()
 		for si in mi.mesh.get_surface_count():
-			var vs: PackedVector3Array = mi.mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+			var vs: PackedVector3Array = Geo.arrays(mi.mesh, si)[Mesh.ARRAY_VERTEX]
 			var stp := maxi(1, vs.size() / 500)
 			for vi in range(0, vs.size(), stp):
 				var w := xf * vs[vi]
@@ -603,6 +835,7 @@ func _footprint(n: Node3D, d: Vector3) -> void:
 	var t2 := d.cross(t1)
 	var cells := {}
 	var tops := {}
+	var lands := {}
 	for c in n.find_children("*", "MeshInstance3D", true, false):
 		var mi := c as MeshInstance3D
 		if mi == null or mi.mesh == null:
@@ -616,13 +849,13 @@ func _footprint(n: Node3D, d: Vector3) -> void:
 				xf = p3.transform * xf
 			par = par.get_parent()
 		for si in mi.mesh.get_surface_count():
-			var arr := mi.mesh.surface_get_arrays(si)
+			var arr := Geo.arrays(mi.mesh, si)
 			var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 			var ids: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
 			var pts: Array = []
 			if ids.size() >= 3:
 				var tri_n := ids.size() / 3
-				var stp := maxi(1, tri_n / 900)
+				var stp := maxi(1, tri_n / 1800)
 				for ti in range(0, tri_n, stp):
 					var a := vs[ids[ti * 3]]
 					var b := vs[ids[ti * 3 + 1]]
@@ -635,22 +868,25 @@ func _footprint(n: Node3D, d: Vector3) -> void:
 			for q: Vector3 in pts:
 				var w := xf * q
 				var rel := w - base
-				var hgt := rel.dot(d)
+				var key0 := Vector2i(roundi(rel.dot(t1) / cell), roundi(rel.dot(t2) / cell))
+				# (Dec 26: how high above the ground right there, not above the middle of the rock: on a slope the
+				# lower side of a cliff was open and the way into a cave was closed)
+				if not lands.has(key0):
+					lands[key0] = radius + terrain.height((base + (t1 * key0.x + t2 * key0.y) * cell).normalized())
+				var hgt := w.length() - float(lands[key0])
 				if hgt < 0.02:
 					continue
-				var key0 := Vector2i(roundi(rel.dot(t1) / cell), roundi(rel.dot(t2) / cell))
-				tops[key0] = maxf(float(tops.get(key0, 0.0)), hgt)
-				if hgt > 2.4:
+				tops[key0] = maxf(float(tops.get(key0, 0.0)), w.length())
+				# (Dec 23) only what is lower than your head is a wall: under an overhang or an arch
+				# you walk through
+				if hgt > 1.45:
 					continue
 				cells[key0] = true
 	# (Dec 16) every cell also knows how high the rock is there: you can climb and stand on
 	# rocks and cliffs (cells with nothing at body height - under an arch - only carry you)
-	var base_r := base.length()
 	for key: Vector2i in tops:
 		var cp := base + (t1 * key.x + t2 * key.y) * cell
-		var cd := cp.normalized()
-		var top_r := base_r + float(tops[key])
-		obstacles.append([cd * (radius + terrain.height(cd) + 0.3), cell * 0.75, 1 if cells.has(key) else 3, null, top_r])
+		obstacles.append([cp.normalized() * (float(lands[key]) + 0.3), cell * 0.75, 1 if cells.has(key) else 3, null, float(tops[key])])
 
 
 ## Landing is allowed on fairly flat, dry ground (frozen lakes count as ground)
@@ -667,53 +903,77 @@ func up_at(p: Vector3) -> Vector3:
 # ================================================================== sky, light, atmosphere
 func _environment() -> void:
 	var we := WorldEnvironment.new()
-	env = Environment.new()
-	var sky := Sky.new()
-	var pm := PanoramaSkyMaterial.new()
-	pm.panorama = _star_texture()
-	sky.sky_material = pm
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = biome["ambient"]
-	base_ambient = float(biome["ambient_energy"]) * 0.8
+	env = air()
+	(env.sky.sky_material as ShaderMaterial).set_shader_parameter("stars", _star_texture())
+	env.ambient_light_color = Color(biome["ambient"]).lerp(Color.WHITE, 0.35)
+	base_ambient = float(biome["ambient_energy"]) * 1.25
 	env.ambient_light_energy = base_ambient
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	# a gentle, natural grade over everything (props and animals have their own colours too)
-	env.adjustment_enabled = true
-	env.adjustment_saturation = 0.86
-	env.adjustment_contrast = 1.04
-	env.tonemap_exposure = 0.95
-	env.glow_enabled = true
-	env.glow_intensity = 0.7
-	env.glow_bloom = 0.08
-	env.glow_hdr_threshold = 0.9
-	env.fog_enabled = true
 	env.fog_light_color = biome["fog"]
-	base_fog = float(biome["fog_density"]) * 0.45
+	base_fog = float(biome["fog_density"]) * 0.58
 	env.fog_density = base_fog
-	env.fog_sky_affect = 0.0
 	we.environment = env
 	add_child(we)
 
 
+## The kind of air every planet has (Commission prepares the graphics in the same one)
+static func air() -> Environment:
+	var e := Environment.new()
+	var sky := Sky.new()
+	# (Dec 27: from the beginning the sky and the light of SpaceSky. The page that prepares the programs after an
+	# update uses this air: with the old light it prepared 106 programs that no planet ever used, and all of
+	# them were made again while you were landing - half a minute)
+	var sm := ShaderMaterial.new()
+	sm.shader = ShaderStore.of(SpaceSky.SKY_SHADER)
+	sky.sky_material = sm
+	sky.radiance_size = Sky.RADIANCE_SIZE_32
+	e.background_mode = Environment.BG_SKY
+	e.sky = sky
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	e.ambient_light_sky_contribution = 0.75
+	e.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	# (Dec 23) a film-like curve: bright sun without burnt-out whites, deep but open shadows
+	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	e.tonemap_white = 3.2
+	# a gentle, natural grade over everything (props and animals have their own colours too)
+	# (Dec 24: the colours of old film, see Retro)
+	Retro.grade(e)
+	e.tonemap_exposure = 1.15
+	e.glow_enabled = not optimize    # (Dec 21: the glow passes cost the graphics chip several ms)
+	e.glow_intensity = 0.7
+	e.glow_bloom = 0.08
+	e.glow_hdr_threshold = 0.9
+	e.fog_enabled = true
+	e.fog_density = 0.005
+	e.fog_sky_affect = 0.0
+	# (Dec 26) distant hills take on the colour of the sky behind them (from the soft sky of SpaceSky), and the
+	# haze glows towards the sun
+	e.fog_aerial_perspective = 0.65
+	e.fog_sun_scatter = 0.12
+	return e
+
+
+## Sunlight with shadows, the same kind everywhere
+static func sunlight() -> DirectionalLight3D:
+	var s := DirectionalLight3D.new()
+	s.shadow_enabled = true
+	# (Dec 16: one shadow pass, not two: every shadow split draws the scene again - on the small
+	# planets 35 m of shadows is enough)
+	s.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if optimize else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	s.directional_shadow_max_distance = 26.0 if optimize else 120.0
+	s.directional_shadow_blend_splits = false
+	# a smaller shadow map with a light soft filter: sharp enough within 40 m, much cheaper
+	RenderingServer.directional_shadow_atlas_set_size((2048 if Gfx.sharp() else 1024) if optimize else 4096, true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW if optimize else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+	return s
+
+
 func _sun() -> void:
-	sun = DirectionalLight3D.new()
+	sun = sunlight()
 	sun.light_color = biome["sun_color"]
-	base_sun = float(biome["sun_energy"])
+	base_sun = float(biome["sun_energy"]) * 1.22      # (the ground is darker now - real soil and grass - and gets real sunlight)
 	sun.light_energy = base_sun
 	# a light shines along its -Z: point it from the sun towards the planet
 	sun.basis = Basis.looking_at(-sun_dir, Vector3.UP if absf(sun_dir.y) < 0.95 else Vector3.RIGHT)
-	sun.shadow_enabled = true
-	# (Dec 16: one shadow pass, not two: every shadow split draws the scene again - on the small
-	# planets 35 m of shadows is enough)
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if optimize else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 35.0 if optimize else 120.0
-	sun.directional_shadow_blend_splits = false
-	# a smaller shadow map with a light soft filter: sharp enough within 40 m, much cheaper
-	RenderingServer.directional_shadow_atlas_set_size(2048 if optimize else 4096, true)
-	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW if optimize else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
 	add_child(sun)
 	# the sun itself, bigger the closer the planet is
 	var disk := MeshInstance3D.new()
@@ -743,8 +1003,7 @@ func _sun() -> void:
 
 
 func _sky_body_mat(col: Color, emissive: bool) -> ShaderMaterial:
-	var s := Shader.new()
-	s.code = """
+	var s := ShaderStore.of("""
 shader_type spatial;
 render_mode unshaded, fog_disabled;
 uniform vec4 col : source_color;
@@ -756,7 +1015,7 @@ void fragment() {
 	float l = clamp(dot(wn, normalize(sun_dir)), 0.0, 1.0);
 	ALBEDO = mix(col.rgb * (0.06 + 0.94 * l), col.rgb * 3.0, emissive);
 }
-"""
+""")
 	var m := ShaderMaterial.new()
 	m.shader = s
 	m.set_shader_parameter("col", col)
@@ -764,31 +1023,51 @@ void fragment() {
 	return m
 
 
-static var _stars_tex: ImageTexture = null
+## (Dec 23) the night sky: a painted star field with the Milky Way, dust lanes and nebulae
+func _star_texture() -> Texture2D:
+	return load("res://art/nature/stars.jpg") as Texture2D
 
 
-func _star_texture() -> ImageTexture:
-	if _stars_tex != null:
-		return _stars_tex
-	var w := 2048
-	var h := 1024
-	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
-	img.fill(Color(0.006, 0.007, 0.016))
-	var r := RandomNumberGenerator.new()
-	r.seed = 4242
-	for i in 26000:
-		var x := r.randi_range(0, w - 1)
-		var y := int(h * 0.42 + sin(float(x) / w * TAU) * h * 0.12 + r.randfn(0.0, h * 0.05))
-		if y >= 0 and y < h:
-			img.set_pixel(x, y, img.get_pixel(x, y) + Color(0.025, 0.022, 0.035))
-	for i in 4200:
-		var x := r.randi_range(0, w - 1)
-		var y := r.randi_range(0, h - 1)
-		var b := pow(r.randf(), 6.0) * 0.9 + 0.08
-		var tint := Color(1.0, 0.92, 0.8) if r.randf() < 0.3 else Color(0.85, 0.9, 1.0)
-		img.set_pixel(x, y, tint * b)
-	_stars_tex = ImageTexture.create_from_image(img)
-	return _stars_tex
+## The moon: it stands opposite the sun, so it lights the night (see _update_sun)
+var moon: MeshInstance3D = null
+var moon_dir := Vector3.UP
+var moon_mat: ShaderMaterial = null
+const MOON := """
+shader_type spatial;
+render_mode unshaded, fog_disabled, shadows_disabled;
+uniform sampler3D noise3 : filter_linear, repeat_enable;
+uniform vec4 tint : source_color = vec4(0.8, 0.82, 0.88, 1.0);
+uniform vec3 sun_dir = vec3(0.0, 1.0, 0.0);
+varying vec3 p;
+varying vec3 wn;
+void vertex() { p = VERTEX; wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz); }
+void fragment() {
+	float m = texture(noise3, p * 0.42 + 0.2).r;
+	float f = texture(noise3, p * 1.7).g;
+	float g = texture(noise3, p * 5.0).b;
+	// dark plains, bright highlands, small craters with bright rims
+	float sea = smoothstep(0.42, 0.56, m * 0.75 + f * 0.25);
+	float cr = smoothstep(0.60, 0.66, g) - smoothstep(0.68, 0.76, g) * 1.4;
+	vec3 c = tint.rgb * (mix(0.30, 0.86, sea) + (f - 0.5) * 0.35 + cr * 0.12);
+	float l = smoothstep(-0.05, 0.55, dot(normalize(wn), normalize(sun_dir)));
+	float rim = pow(clamp(dot(NORMAL, VIEW), 0.0, 1.0), 0.45);
+	ALBEDO = c * (0.03 + 2.3 * l) * mix(0.55, 1.0, rim);
+}
+"""
+
+
+func _make_moon() -> void:
+	moon_dir = (-sun_dir).rotated(Vector3(0.6, 0.2, -0.77).normalized(), 0.55).normalized()
+	moon = MeshInstance3D.new()
+	moon.mesh = WorldProps.sphere(1.0, 32, 16)
+	moon_mat = ShaderMaterial.new()
+	moon_mat.shader = ShaderStore.of(MOON)
+	moon_mat.set_shader_parameter("noise3", Looks.noise3())
+	moon_mat.set_shader_parameter("tint", Color("#dfe4f2").lerp(Color(biome["sky_horizon"]), 0.18))
+	moon.material_override = moon_mat
+	moon.scale = Vector3.ONE * 1500.0 * tan(deg_to_rad(2.6))
+	moon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(moon)
 
 
 func _atmosphere() -> void:
@@ -802,8 +1081,11 @@ func _atmosphere() -> void:
 	sm.rings = 32
 	m.mesh = sm
 	atmo_mat = ExploreShaders.material("atmosphere", {
-		"sky_color": biome["sky_top"], "horizon_color": biome["sky_horizon"], "sun_dir": sun_dir,
+		"sky_color": biome["sky_top"], "horizon_color": Color(biome["sky_horizon"]).lerp(Color(biome["sky_top"]), 0.3), "sun_dir": sun_dir,
 		"planet_r": radius - 2.0, "atmo_r": top, "density": 0.12 if thin else 1.0})
+	# (Dec 24) always first the air, then the clouds: both shells have the same middle, so their order was
+	# left to chance - and sometimes the sky was painted over the clouds
+	atmo_mat.render_priority = -3
 	m.material_override = atmo_mat
 	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(m)
@@ -812,6 +1094,14 @@ func _atmosphere() -> void:
 # ================================================================== water, ice, lava, clouds
 func _water() -> void:
 	var kind := str(biome["water"])
+	if pid == "verdis":
+		tide = WaterSurface.new()
+		tide.name = "Tide"
+		add_child(tide)
+		tide.setup(self, float(SphereTerrain.STORM_UNDER[pid]), TIDE_LOOK)
+		tide.set_param("silt", 1.0)
+		tide.visible = false
+		tide.process_mode = Node.PROCESS_MODE_DISABLED
 	if kind == "":
 		return
 	var m := MeshInstance3D.new()
@@ -821,7 +1111,7 @@ func _water() -> void:
 	sm.height = r * 2.0
 	sm.radial_segments = 160
 	sm.rings = 80
-	m.mesh = sm
+	m.mesh = sm if kind == "ocean" else _holed(sm)
 	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	match kind:
 		"ocean":
@@ -844,7 +1134,7 @@ func _water() -> void:
 			dm.height = dm.radius * 2.0
 			dm.radial_segments = 96
 			dm.rings = 48
-			deep.mesh = dm
+			deep.mesh = _holed(dm)
 			deep.material_override = WorldProps.std(Color("#0a2a6a"), 0.3, 0.0, Color("#0a3a8a"), 0.4)
 			deep.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(deep)
@@ -854,6 +1144,26 @@ func _water() -> void:
 		"lava":
 			m.material_override = ExploreShaders.material("lava_sphere")
 	add_child(m)
+
+
+## A sphere of ice or lava with a hole where the deep hollow goes down through it
+func _holed(sm: SphereMesh) -> Mesh:
+	if terrain.refuge.is_empty() or str(terrain.refuge[0]) != "hollow":
+		return sm
+	var a := sm.get_mesh_arrays()
+	var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+	var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
+	var out := PackedInt32Array()
+	var c: Vector3 = terrain.refuge[1]
+	var near := cos(float(terrain.refuge[2]) * 0.86 / radius)
+	for i in range(0, ix.size(), 3):
+		var m := (v[ix[i]] + v[ix[i + 1]] + v[ix[i + 2]]).normalized()
+		if m.dot(c) < near:
+			out.append_array(PackedInt32Array([ix[i], ix[i + 1], ix[i + 2]]))
+	a[Mesh.ARRAY_INDEX] = out
+	var o := ArrayMesh.new()
+	o.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	return o
 
 
 func _clouds() -> void:
@@ -871,7 +1181,10 @@ func _clouds() -> void:
 	sm.rings = 32
 	m.mesh = sm
 	cloud_cover = float(c[1])
+	cloud_speed = float(c[2])
+	cloud_r = sm.radius
 	clouds_mat = ExploreShaders.material("cloud_shell", {"color": c[0], "cover": c[1], "speed": c[2], "sun_dir": sun_dir, "shell_r": sm.radius})
+	clouds_mat.render_priority = -2
 	m.material_override = clouds_mat
 	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(m)
@@ -884,7 +1197,7 @@ func _random_dir() -> Vector3:
 
 ## A direction about `dist` metres (along the ground) away from `from`
 func _dir_near(from: Vector3, dist: float) -> Vector3:
-	var f := from.normalized()
+	var f := from.normalized() if from.length_squared() > 1.0 else landing_dir
 	var b := SphereTerrain.surface_basis(f, rng.randf() * TAU)
 	return f.rotated(b.x, dist / radius).normalized()
 
@@ -910,6 +1223,172 @@ func _stand(n: Node3D, d: Vector3, sink := 0.08) -> Vector3:
 	n.basis = SphereTerrain.surface_basis(d, rng.randf() * TAU)
 	n.position = p
 	return p
+
+
+## Is there no river, pool, lake or sea within r metres?
+func _dry_round(d: Vector3, r: float) -> bool:
+	if water_level < -900.0 and terrain.rivers.is_empty() and terrain.lakes.is_empty():
+		return true
+	var b := SphereTerrain.surface_basis(d, 0.0)
+	for i in 8:
+		var a := TAU * i / 8.0
+		if not terrain.is_dry((d * radius + (b.x * cos(a) + b.z * sin(a)) * r).normalized()):
+			return false
+	return true
+
+
+## The way down from here (m per m), 0 on flat ground
+func _downhill(d: Vector3, r := 5.0) -> Vector3:
+	var b := SphereTerrain.surface_basis(d, 0.0)
+	var hx := terrain.height((d * radius + b.x * r).normalized()) - terrain.height((d * radius - b.x * r).normalized())
+	var hz := terrain.height((d * radius + b.z * r).normalized()) - terrain.height((d * radius - b.z * r).normalized())
+	return -(b.x * hx + b.z * hz) / (2.0 * r)
+
+
+## Is the ground r metres around here an even slope (no edge, no hole deeper than most metres)?
+func _even_round(d: Vector3, r: float, most: float) -> bool:
+	var b := SphereTerrain.surface_basis(d, 0.0)
+	var dn := _downhill(d, r)
+	var h0 := terrain.height(d)
+	for i in 8:
+		var a := TAU * i / 8.0
+		var o := (b.x * cos(a) + b.z * sin(a)) * r
+		if absf(terrain.height((d * radius + o).normalized()) - (h0 - dn.dot(o))) > most:
+			return false
+	return true
+
+
+## (Dec 26) What stands on a slope used to be put down with its middle on the ground: the downhill side of cliffs,
+## caves, basalt and spires hung up to three metres in the air, and flat stones lay under the earth. Now every
+## thing knows its feet (the lowest point in each of eight directions). Wide rocks lean with the slope a little,
+## then it sinks until its highest foot touches - and what is hidden completely comes up again.
+const LEANS := ["cliff", "cave", "rock_arch", "ice_arch", "glacier", "boulder", "dark_rock", "snow_rock", "beach_rock", "mossy_rock", "jungle_rock", "savanna_rock", "bank_rock", "moss_mound", "obsidian", "sulfur", "glass_rock", "debris", "geyser", "fumarole", "penitente"]
+
+static func _feet_of(mesh: Mesh) -> Dictionary:
+	if mesh.has_meta("feet"):
+		return mesh.get_meta("feet")
+	var pts: Array = []
+	pts.resize(8)
+	pts.fill(Vector3.INF)
+	var top := Vector3(0.0, -INF, 0.0)
+	for s in mesh.get_surface_count():
+		var arr := Geo.arrays(mesh, s)
+		if arr.is_empty() or arr[Mesh.ARRAY_VERTEX] == null:
+			continue
+		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var c := mesh.get_aabb().get_center()
+		var step := maxi(1, v.size() / 1800)
+		for i in range(0, v.size(), step):
+			var p := v[i]
+			var k := int(fposmod(atan2(p.z - c.z, p.x - c.x), TAU) / TAU * 7.9999)
+			if p.y < (pts[k] as Vector3).y:
+				pts[k] = p
+			if p.y > top.y:
+				top = p
+	var out := {"feet": pts.filter(func(p: Vector3) -> bool: return p != Vector3.INF), "top": top}
+	mesh.set_meta("feet", out)
+	return out
+
+
+## parts = [[mesh, where it is], ...] of one thing that stands at p. Returns how it has to move: [turn, shift
+## along up]. wide = how far from its middle a foot may be (a tree stands on its trunk, not on its lianas)
+func _settle_by(parts: Array, p: Vector3, kind: String, wide := INF) -> Array:
+	var up := p.normalized()
+	var feet := PackedVector3Array()
+	var low := INF
+	var high := -INF
+	# (a rock stands on its body, not on a stalactite or the dark back wall of a cave)
+	var body := 0.0
+	if kind in LEANS:
+		for e: Array in parts:
+			body = maxf(body, ((e[1] as Transform3D).basis.get_scale() * (e[0] as Mesh).get_aabb().size).length())
+	for e: Array in parts:
+		var f := _feet_of(e[0])
+		var xf: Transform3D = e[1]
+		if body > 0.0 and (xf.basis.get_scale() * (e[0] as Mesh).get_aabb().size).length() < body * 0.5:
+			continue
+		for q: Vector3 in f["feet"]:
+			var w := xf * q
+			var r := w - p
+			if (r - up * r.dot(up)).length() > wide:
+				continue
+			feet.append(w)
+			low = minf(low, r.dot(up))
+		if not (f["feet"] as Array).is_empty():
+			high = maxf(high, (xf * (f["top"] as Vector3) - p).dot(up))
+	if feet.is_empty() or high <= low:
+		return [Basis.IDENTITY, 0.0]
+	var tall := high - low
+	var ring := clampf(tall * 0.12, 0.08, 0.35)
+	var stand := PackedVector3Array()
+	for w: Vector3 in feet:
+		if (w - p).dot(up) < low + ring:
+			stand.append(w)
+	var turn := Basis.IDENTITY
+	if kind in LEANS and stand.size() >= 3:
+		# the slope under its feet (least squares: how much higher the ground is per metre in two directions)
+		var b := SphereTerrain.surface_basis(up, 0.0)
+		var sxx := 0.02
+		var syy := 0.02
+		var sxh := 0.0
+		var syh := 0.0
+		var mid := terrain.height(up)
+		for w: Vector3 in stand:
+			var r := w - p
+			var x := r.dot(b.x)
+			var y := r.dot(b.z)
+			var h := terrain.height(w.normalized()) - mid
+			sxx += x * x
+			syy += y * y
+			sxh += x * h
+			syh += y * h
+		var nrm := (up - b.x * (sxh / sxx) - b.z * (syh / syy)).normalized()
+		var ang := minf(up.angle_to(nrm), 0.26)
+		var ax := up.cross(nrm)
+		if ang > 0.02 and ax.length() > 0.001:
+			turn = Basis(ax.normalized(), ang)
+	var gap := -INF
+	for w: Vector3 in stand:
+		var q := p + turn * (w - p)
+		gap = maxf(gap, q.length() - radius - terrain.height(q.normalized()))
+	var shift := 0.0
+	if gap > 0.06:
+		shift = -minf(gap - 0.03, tall * 0.42)
+	# is anything of it left above the ground?
+	var over := high + shift + (p.length() - radius - terrain.height(up))
+	if tall < 1.6 and over < tall * 0.4:
+		shift += minf(tall * 0.45 - over, tall)
+	return [turn, shift]
+
+
+## ... for a thing of its own (n stands at d already)
+func _settle_down(n: Node3D, kind := "", wide := INF) -> void:
+	var parts: Array = []
+	for c in n.find_children("*", "MeshInstance3D", true, false):
+		var mi := c as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		var xf := mi.transform
+		var par := mi.get_parent()
+		while par != null and par != n:
+			if par is Node3D:
+				xf = (par as Node3D).transform * xf
+			par = par.get_parent()
+		parts.append([mi.mesh, n.transform * xf])
+	if parts.is_empty():
+		return
+	var s := _settle_by(parts, n.position, kind, wide)
+	n.basis = (s[0] as Basis) * n.basis
+	n.position += n.position.normalized() * float(s[1])
+
+
+## ... and for one of many copies
+func _settle_xf(tmpl: Node3D, xf: Transform3D, kind: String, wide := INF) -> Transform3D:
+	var parts: Array = []
+	for e: Array in _template_parts(tmpl):
+		parts.append([(e[0] as MeshInstance3D).mesh, xf * (e[1] as Transform3D)])
+	var s := _settle_by(parts, xf.origin, kind, wide)
+	return Transform3D((s[0] as Basis) * xf.basis, xf.origin + xf.origin.normalized() * float(s[1]))
 
 
 func _find_dir(around: Vector3, dist: float, max_slope := 0.25) -> Vector3:
@@ -1055,6 +1534,21 @@ func mine_safety(p: Vector3) -> float:
 var last_safety_info := ""
 
 
+## (Dec 18) How safe YOU are here from the planet's deadly hazard (0 .. 1): the same rules as for
+## the mine, except Verdis (the monsoon flood: high ground) - and the refuge is always safe
+func player_safety(p: Vector3) -> float:
+	# (Dec 26: one height for the whole planet - see SphereTerrain.STORM_OVER; no more half safe dents and
+	# vague hills)
+	var h := p.length() - radius
+	if SphereTerrain.STORM_OVER.has(pid):
+		var lv := float(SphereTerrain.STORM_OVER[pid])
+		return 1.0 - smoothstep(lv - 0.5, lv + 0.4, h)
+	if SphereTerrain.STORM_UNDER.has(pid):
+		var lv2 := float(SphereTerrain.STORM_UNDER[pid])
+		return smoothstep(lv2 - 0.3, lv2 + 0.3, h)
+	return mine_safety(p)
+
+
 func _objects() -> void:
 	var ids: Array = biome["objects"].duplicate()
 	ids.append("umbra_ruin")
@@ -1067,6 +1561,7 @@ func _objects() -> void:
 		add_child(o)
 		var p := _stand(o, d)
 		o.setup(id)
+		_settle_down(o)
 		objects.append(o)
 		obstacles.append([p, 1.4])
 
@@ -1082,8 +1577,24 @@ func _props() -> void:
 		await _props_entry(entry)
 
 
+## (Dec 23) Mycelia is a mushroom FOREST: many more, much bigger fungi, standing together in
+## groves (with clearings between), drawn instanced like the rainforest. [how many times more,
+## how many times bigger]
+const FUNGI := {"giant_mushroom": [3.4, 2.5], "tiered_cap": [3.6, 2.1], "trumpet_fungus": [3.4, 2.1], "veil_fungus": [3.6, 2.1], "puffball": [2.6, 1.8],
+	"coral_fungus": [2.6, 1.8], "small_mushrooms": [2.6, 1.7], "glow_bulb": [2.0, 1.4], "tube_coral": [1.6, 1.5], "spore_tree": [1.6, 1.7]}
+var _grove: FastNoiseLite = null
+
+
 func _props_entry(entry: Array) -> void:
 	var dens := _density()
+	var fun: Array = FUNGI.get(str(entry[0]), []) if pid == "mycelia" else []
+	if not fun.is_empty():
+		dens *= float(fun[0])
+		if _grove == null:
+			_grove = FastNoiseLite.new()
+			_grove.seed = 77
+			_grove.frequency = 0.034
+			_grove.fractal_octaves = 2
 	if true:
 		var kind: String = entry[0]
 		var count := int(int(entry[1]) * dens)
@@ -1097,6 +1608,7 @@ func _props_entry(entry: Array) -> void:
 		if small and kind != "reef_rock":
 			count = int(count * PLANT_COUNT)    # small plants: more of them, they are tiny now
 		var placed := 0
+		var home_n := 0
 		var tries := 0
 		while placed < count and tries < count * 10:
 			tries += 1
@@ -1105,6 +1617,10 @@ func _props_entry(entry: Array) -> void:
 			var d := _water_dir(place) if place in ["lake", "bank"] else (_rain_dir() if rain_only else _random_dir())
 			if d == Vector3.ZERO:
 				break
+			# (Dec 25) Mycelia: you land in a clearing of a mushroom wood, not on bare ground
+			var home := not fun.is_empty() and home_n < count * 0.2 and rng.randf() < 0.3
+			if home:
+				d = landing_dir.rotated(SphereTerrain.surface_basis(landing_dir, rng.randf() * TAU).x, sqrt(rng.randf_range(0.03, 1.0)) * 78.0 / radius).normalized()
 			var h := terrain.height(d)
 			var ok := true
 			match place:
@@ -1119,6 +1635,10 @@ func _props_entry(entry: Array) -> void:
 					ok = h > water_level + 0.2 and h < water_level + 3.5
 				_:
 					ok = (water_level < -900.0 or h > water_level + 0.3) and terrain.slope(d) < (0.3 if big else 0.42)
+			if ok and kind in ["cliff", "cave", "rock_arch", "ice_arch", "glacier", "basalt"] and not (_dry_round(d, 9.0) and _even_round(d, 6.5, 1.7)):
+				ok = false                    # (Dec 26: some caves stood across a pond, others half in the air)
+			if ok and kind in ["geyser", "fumarole"] and not _even_round(d, 3.0, 0.5):
+				ok = false                    # (not on the tip of a mountain)
 			if not ok:
 				continue
 			if rain_only:
@@ -1126,20 +1646,27 @@ func _props_entry(entry: Array) -> void:
 					continue
 			elif not only.is_empty() and not only.has(terrain.zone_at(d)):
 				continue
+			if not fun.is_empty() and _grove.get_noise_3dv(d * radius) < (rng.randf_range(-0.3, 0.02) if home else rng.randf_range(-0.12, 0.2)):
+				continue
+			if home:
+				home_n += 1
 			# keep the landing place free
 			if d.angle_to(landing_dir) * radius < (16.0 if big else 9.0):
 				continue
 			var gp := ground_point(d)
-			if not _free(gp, (1.6 if rain_only else 5.0) if big else (0.0 if small else (0.35 if rain_only else 1.2))):
+			if not _free(gp, (1.6 if rain_only or not fun.is_empty() else 5.0) if big else (0.0 if small else (0.35 if rain_only or not fun.is_empty() else 1.2))):
 				continue
 			WorldProps.palette = _palette(d)
-			if rain_only and not aqua:
+			if (rain_only or not fun.is_empty()) and not aqua:
 				# the dense rainforest: drawn instanced (one draw call for many plants of a shape)
-				var tmpl := _prop_template(kind)
+				var tmpl := _shape_for(kind, _prop_template(kind), d)
 				if tmpl != null:
 					# rainforest giants: much taller than the same trees elsewhere
-					var ps2 := prop_scale(kind) * float(RAIN_TALL.get(kind, 1.0)) * rng.randf_range(0.85, 1.25)
+					var ps2 := prop_scale(kind) * (float(RAIN_TALL.get(kind, 1.0)) if fun.is_empty() else float(fun[1]) * pow(rng.randf_range(0.62, 1.2), 1.4)) * rng.randf_range(0.85, 1.25)
 					var xf := Transform3D(SphereTerrain.surface_basis(d, rng.randf() * TAU).scaled(Vector3.ONE * ps2), ground_point(d, -0.08))
+					if big or kind in LEANS or kind == "tree_fern":
+						xf = _settle_xf(tmpl, xf, kind, (float(tmpl.get_meta("trunk_r")) + 0.5) * ps2 if tmpl.has_meta("trunk_r") and not kind in LEANS else (0.6 * ps2 if kind == "tree_fern" else INF))
+						gp = xf.origin + d * 0.08
 					_inst_add(tmpl, xf, (95.0 if big else (30.0 if small else 46.0)), big)   # (shorter view ranges: 6.6 M triangles in the forest)
 					# solid parts are as wide as the real trunk (no invisible walls); shrubs, vines
 					# and bulbs are soft: you walk through them
@@ -1157,7 +1684,12 @@ func _props_entry(entry: Array) -> void:
 			var n := _prop_node(kind, aqua)
 			add_child(n)
 			n.add_to_group("prop")
+			n.set_meta("pk", kind)
 			_stand(n, d)
+			if kind == "cave":
+				var down := _downhill(d)
+				if down.length() > 0.03:              # its back in the hill, its mouth towards the valley
+					n.basis = Basis(d.cross(down).normalized(), d, down.normalized())
 			var ps := prop_scale(kind)
 			if aqua:
 				# sea plants are built in metres; tall ones must stay under the surface
@@ -1169,6 +1701,9 @@ func _props_entry(entry: Array) -> void:
 			n.basis = n.basis.scaled(Vector3.ONE * ps)
 			if not n.has_meta("anim") and not n.has_meta("merged"):
 				CMesh.merge_deep(n)                       # far fewer draw calls
+			if not aqua or kind == "aq_pillar":
+				_settle_down(n, kind, (float(n.get_meta("trunk_r")) + 0.5) * ps if n.has_meta("trunk_r") and not kind in LEANS else INF)
+				gp = n.position + d * 0.08
 			_limit_distance(n, (90.0 if kind in ["aq_kelp", "aq_tree"] else 55.0) if small else (150.0 if big else 100.0))
 			# solid things: rocks, cliffs, arches, crystals get their real outline for walkers;
 			# trees keep their trunk; the capsule uses one rough sphere
@@ -1176,6 +1711,9 @@ func _props_entry(entry: Array) -> void:
 			if solid and big:
 				_footprint(n, d)
 				obstacles.append([gp + d * 3.0 * ps, 3.0 * ps, 2])
+				if n.has_meta("room"):
+					var rm: Vector2 = n.get_meta("room") * ps
+					terrain.caves.append([n.position.normalized(), cos((rm.length() + 1.0) / radius), n.basis.z.normalized(), rm.y, rm.x])
 			elif solid:
 				# rocks and crystals: one round obstacle as wide as the rock really is
 				# (measured at body height: an overhanging rock blocks where its foot is, not
@@ -1227,6 +1765,51 @@ func _prop_node(kind: String, aqua: bool) -> Node3D:
 	return n
 
 
+var isles: Isles                 # the floating islands (sky gardens)
+
+## Places that must stay free: [point, reach]
+func site_marks() -> Array:
+	var out: Array = []
+	for s in sites:
+		out.append([(s as Node3D).position, 6.0])
+	return out
+
+
+## Plants and rocks make room for a floating island (centre of its top p, reach r, depth deep)
+func clear_for_isle(p: Vector3, r: float, deep: float) -> void:
+	var u := p.normalized()
+	var keep: Array = []
+	for o: Array in obstacles:
+		var d: Vector3 = (o[0] as Vector3) - p
+		var up := d.dot(u)
+		var flat := (d - u * up).length()
+		var top := float(o[4]) if o.size() > 4 else (o[0] as Vector3).length() + 6.0
+		# only what would reach up into the island
+		if flat < r + float(o[1]) * 0.5 and top > p.length() - deep - 0.3:
+			var n: Node3D = o[3] if o.size() > 3 and o[3] is Node3D else null
+			if n:
+				n.queue_free()
+			continue
+		keep.append(o)
+	if keep.size() != obstacles.size():
+		obstacles = keep
+	for key in _inst:
+		var c := (Vector3(key) + Vector3.ONE * 0.5) * INST_CELL
+		if c.distance_to(p) > r + INST_CELL + 12.0:
+			continue
+		for mk in _inst[key]:
+			var ent: Dictionary = _inst[key][mk]
+			var bb := (ent["mesh"] as Mesh).get_aabb()
+			var left: Array = []
+			for t3: Transform3D in ent["xf"]:
+				var d2 := t3.origin - p
+				var fl := (d2 - u * d2.dot(u)).length()
+				var tip := (t3 * Vector3(0, bb.end.y, 0)).length()
+				if fl > r or tip < p.length() - deep - 0.2:
+					left.append(t3)
+			ent["xf"] = left
+
+
 func _free_variants() -> void:
 	for k in _variants:
 		for tn in _variants[k]:
@@ -1239,17 +1822,31 @@ func _free_variants() -> void:
 func _prop_template(kind: String) -> Node3D:
 	var vkey := "%s|%d|t" % [kind, WorldProps.palette.hash()]
 	var pool: Array = _variants.get(vkey, [])
-	if pool.size() < 4:
+	if pool.size() < (12 if FUNGI.has(kind) and not (kind in ["glow_bulb", "spore_tree"]) else 4):
 		var n: Node3D = WorldProps.make(kind, rng, pl["accent"])
 		if n.has_meta("anim"):
 			n.free()
 			return null
-		CMesh.merge_deep(n)
+		if not n.has_meta("grown"):
+			CMesh.merge_deep(n)
 		n.set_meta("kind", kind)
 		pool.append(n)
 		_variants[vkey] = pool
 		return n
 	return pool[rng.randi() % pool.size()]
+
+
+## (Dec 26) Every part of the forest uses two of the shapes of a tree and one of a small plant, the next part
+## others: standing in it you never see that, but the graphics driver gets one order for many trees instead of one for each (the
+## rainforest took 1500 orders per picture, 17 ms of the processor)
+func _shape_for(kind: String, tmpl: Node3D, d: Vector3) -> Node3D:
+	if tmpl == null:
+		return null
+	var pool: Array = _variants.get("%s|%d|t" % [kind, WorldProps.palette.hash()], [])
+	if pool.size() < 3:
+		return tmpl
+	var p := d * radius / INST_CELL
+	return pool[(absi(hash("%s%d,%d,%d" % [kind, floori(p.x), floori(p.y), floori(p.z)])) % 997 + (pool.find(tmpl) & 1 if kind in WorldProps.BIG else 0)) % pool.size()]
 
 
 ## How wide a template is (a round obstacle for rocks)
@@ -1300,11 +1897,18 @@ const INST_CELL := 30.0
 const RAIN_TALL := {"jungle_tree_hd": 2.1, "palm_tree": 1.6, "tree_fern": 1.5, "jungle_shrub": 1.3}
 ## (the planets are small now: at eye height the horizon is only 20-40 m away, and hills hide
 ## the rest - things further than this would be drawn behind the curve of the ground)
-const VIEW_K := 0.6
+const VIEW_K := 0.5
 const LOD_NEAR := 14.0          # instanced plants: full detail up to here, a light version beyond (the rainforest drew 7-10 M triangles)
 ## The world's detail (1 = full): lowered by the ExploreScreen when even a lower render
 ## resolution doesn't keep the game smooth (ground detail and animals are then drawn less far)
 var detail_k := 1.0
+## Less detail when the computer can't keep up: thinner grass, shadows only close to you
+func set_detail(k: float) -> void:
+	detail_k = k
+	if meadow:
+		meadow.set_quality(k)
+	if sun and optimize:
+		sun.directional_shadow_max_distance = lerpf(15.0, 26.0, clampf((k - 0.45) / 0.35, 0.0, 1.0))
 var _inst := {}                 # cell -> {mesh key -> {mesh, mat, shadow, range, xf: [], node}}
 var _tmpl_meshes := {}          # template id -> [[MeshInstance3D, transform inside the template]]
 
@@ -1352,9 +1956,9 @@ func _inst_build(key: Vector3i) -> void:
 	var centre := (Vector3(key) + Vector3.ONE * 0.5) * INST_CELL
 	for mk in cell:
 		var ent: Dictionary = cell[mk]
-		var old: Node = ent["node"]
-		if old != null and is_instance_valid(old):
-			old.queue_free()
+		var old: Variant = ent["node"]
+		if is_instance_valid(old):
+			(old as Node).queue_free()
 		ent["node"] = null
 		var lst: Array = ent["xf"]
 		if lst.is_empty():
@@ -1381,8 +1985,7 @@ func _inst_build(key: Vector3i) -> void:
 				mm2.transform_format = MultiMesh.TRANSFORM_3D
 				mm2.mesh = _lod_mesh(ent["mesh"], ent["mat"])
 				mm2.instance_count = mm.instance_count
-				for i2 in mm.instance_count:
-					mm2.set_instance_transform(i2, mm.get_instance_transform(i2))
+				mm2.buffer = mm.buffer
 				mmi.multimesh = mm2
 			mmi.material_override = ent["mat"]
 			mmi.set_meta("kind", ent.get("kind", "?"))
@@ -1396,6 +1999,20 @@ func _inst_build(key: Vector3i) -> void:
 			if lod and level == 1:
 				mmi.visibility_range_begin = LOD_NEAR + INST_CELL * 0.6
 			holder.add_child(mmi)
+			# (Dec 25) grown mushrooms: their light version throws the shadow (a tenth of the triangles)
+			if level == 0 and bool(ent["shadow"]) and (ent["mesh"] as Mesh).has_meta("far"):
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				var mm3 := MultiMesh.new()
+				mm3.transform_format = MultiMesh.TRANSFORM_3D
+				mm3.mesh = (ent["mesh"] as Mesh).get_meta("far")
+				mm3.instance_count = mm.instance_count
+				mm3.buffer = mm.buffer
+				var ms := MultiMeshInstance3D.new()
+				ms.multimesh = mm3
+				ms.material_override = ent["mat"]
+				ms.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+				ms.visibility_range_end = mmi.visibility_range_end
+				holder.add_child(ms)
 		ent["node"] = holder
 
 
@@ -1406,6 +2023,10 @@ var _lod_cache := {}
 
 
 func _lod_mesh(src: Mesh, over: Material = null) -> Mesh:
+	if src.has_meta("lightest"):
+		return src
+	if src.has_meta("far"):
+		return src.get_meta("far")            # (grown mushrooms bring their own light version)
 	var id := src.get_instance_id()
 	if _lod_cache.has(id):
 		return _lod_cache[id]
@@ -1415,7 +2036,7 @@ func _lod_mesh(src: Mesh, over: Material = null) -> Mesh:
 		var nm := ArrayMesh.new()
 		var any := false
 		for si in am.get_surface_count():
-			var arr := am.surface_get_arrays(si)
+			var arr := Geo.arrays(am, si)
 			var mat := am.surface_get_material(si)
 			var idx: Variant = arr[Mesh.ARRAY_INDEX]
 			# (the leaf material usually sits on the instance, not on the mesh surface: before,
@@ -1425,7 +2046,8 @@ func _lod_mesh(src: Mesh, over: Material = null) -> Mesh:
 			# (plain two-sided or see-through materials are leaves and fronds too; bark is one-sided)
 			if mat is BaseMaterial3D and ((mat as BaseMaterial3D).cull_mode == BaseMaterial3D.CULL_DISABLED or (mat as BaseMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED):
 				leafy = true
-			var cards := (mat is ShaderMaterial or over is ShaderMaterial) and (leafy or mat is ShaderMaterial) and idx is PackedInt32Array and (idx as PackedInt32Array).size() % 6 == 0 and (idx as PackedInt32Array).size() >= 60
+			# (Dec 23: only real leaf cards - mushroom caps were torn to pieces by this)
+			var cards := leafy and (mat is ShaderMaterial or over is ShaderMaterial) and idx is PackedInt32Array and (idx as PackedInt32Array).size() % 6 == 0 and (idx as PackedInt32Array).size() >= 60
 			if cards:
 				var ip: PackedInt32Array = idx
 				var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
@@ -1454,6 +2076,8 @@ func _lod_mesh(src: Mesh, over: Material = null) -> Mesh:
 			nm.surface_set_material(nm.get_surface_count() - 1, mat)
 		if any:
 			out = nm
+		else:
+			out = Simplify.light(src, 0.25)          # mushrooms, trunks, rocks
 	_lod_cache[id] = out
 	return out
 
@@ -1496,7 +2120,7 @@ func prop_scale(kind: String) -> float:
 		return 0.45
 	if kind in ["boulder", "snow_rock", "beach_rock", "jungle_rock", "dark_rock", "glass_rock", "debris", "ore_deposit", "mineral", "reef_rock"]:
 		return 0.3
-	if kind in ["ice_spike", "crystal_field", "glow_ice", "sun_crystal", "charged_crystal"]:
+	if kind in ["ice_spike", "crystal_field", "glow_ice", "sun_crystal", "charged_crystal"] or WorldProps.MINERAL.has(kind) or kind == "fumarole":
 		return 0.3
 	return PLANT_SCALE
 
@@ -1580,7 +2204,7 @@ func floater_hit(holder: Node3D, at: Vector3, heavy: bool) -> void:
 		return
 	var u := holder.position.normalized()
 	Effects.impact(self, at, (at - (holder.position + u * float(fl["h"]))).normalized(), 1.0, Color("#857a70"))
-	play_sfx("thud", 0.9)
+	play_sfx("thud", 0.9, at)
 	if not heavy or bool(fl.get("falling", false)):
 		return
 	fl["falling"] = true
@@ -1594,7 +2218,7 @@ func floater_hit(holder: Node3D, at: Vector3, heavy: bool) -> void:
 		blast(gp, 2.5)
 		Effects.impact(self, gp + u * 0.5, u, 2.0, terrain.zone_colors(u)[2])
 		make_noise(gp, 8.0)
-		play_sfx("crash", 1.0)
+		play_sfx("crash", 1.0, gp, 12.0)
 		# it now lies on the ground: a boulder you walk / fly around
 		var nd := holder.position.normalized()
 		holder.position = nd * (radius + terrain.height(nd))
@@ -1609,7 +2233,7 @@ func floater_hit(holder: Node3D, at: Vector3, heavy: bool) -> void:
 # ================================================================== tsunamis
 ## A severe storm over the sea can send a tsunami: the swell offshore builds up for a while, the
 ## sea draws back from the beaches, then a big wave comes in from far out and floods the low
-## land. The capsule's heavy shell (H) can start one too (Cannon).
+## land.
 var storm_t := 0.0
 var tsunami_cool := 60.0
 var tsunami_warn := -1.0        # seconds until the storm's tsunami starts (-1 = none coming)
@@ -1643,7 +2267,7 @@ func _tsunami_watch(delta: float) -> void:
 ## speed (m/s) and width of the wave front
 ## (Dec 16: smaller and faster - a steep 8 m wave that comes in quickly, after the sea has
 ## drawn back from the beach)
-const MEGA_AMP := 8.0
+const MEGA_AMP := 6.5
 const MEGA_SPEED := 8.5
 const MEGA_WIDTH := 8.0
 
@@ -1708,7 +2332,7 @@ func _flood_push(delta: float) -> void:
 				n.position = ground_point(n.position + fl * 0.15 * 0.6)
 
 
-## The capsule's cannon hit the ground at p: a real crater is blasted out (on a steep rock
+## A meteor hit the ground at p: a real crater is blasted out (on a steep rock
 ## wall it cuts a deep cavity into the rock). The ground's height function changes, then only
 ## the few terrain chunks and ground-detail patches it touches are rebuilt. Plants and rocks in
 ## the blast are destroyed, things around it settle on the new ground. Kept for the session and
@@ -1718,6 +2342,11 @@ func blast(p: Vector3, power: float) -> Array:
 	var sl := terrain.slope(d)
 	var r := (2.0 + power * 1.5) * randf_range(0.85, 1.15)
 	var depth := r * (0.5 if sl < 0.45 else 0.95)
+	terrain_lod.hold()
+	if meadow:
+		meadow.hold()
+	if ground_layer:
+		ground_layer.hold()
 	var c := terrain.add_crater(d, r, depth)
 	make_noise(p, 3.0)
 	# (no crater is ever dropped: that would make the ground grow back. They are found through
@@ -1725,6 +2354,8 @@ func blast(p: Vector3, power: float) -> Array:
 	terrain_lod.refresh(d, r * 1.4)
 	if ground_layer:
 		ground_layer.refresh(d, r * 1.6)
+	if meadow:
+		meadow.refresh(d, r * 1.6)
 	if water:
 		water.refresh_depth()
 	if flood:
@@ -1808,9 +2439,9 @@ func _limit_distance(n: Node, dist: float) -> void:
 ## needs (water, shore, height, slope, plants, colour zone). Only groups near the player
 ## exist as nodes - they appear when you come within SPAWN_DIST and are removed beyond
 ## DESPAWN_DIST (except an animal you are holding).
-const SPAWN_DIST := 46.0
-const DESPAWN_DIST := 56.0
-const MAX_ALIVE := 75             # never more animals at once than this (performance)
+const SPAWN_DIST := 38.0
+const DESPAWN_DIST := 46.0
+const MAX_ALIVE := 40             # never more animals at once than this (performance)
 ## The last loud noise: [position, time, loudness 0.3 .. 3] - animals react to it
 var last_noise: Array = []
 
@@ -1880,7 +2511,77 @@ func _add_group(id: String, sp: Dictionary, d: Vector3) -> void:
 	population.append({"id": id, "home": ground_point(d), "n": n, "seed": rng.randi(), "nodes": []})
 
 
+## (Dec 25) Nothing that charges lives right beside the landing place: such a group changes homes
+## with a harmless one further away (three hits knock you out - and you have just opened the door)
+func _calm_landing() -> void:
+	var here := ground_point(landing_dir)
+	for g: Dictionary in population:
+		if not Nature.DANGER.has(g["id"]) or (g["home"] as Vector3).distance_to(here) > 28.0:
+			continue
+		var gd := (g["home"] as Vector3).normalized()
+		var sp := Biomes.species(str(g["id"]))
+		var moved := false
+		for o: Dictionary in population:
+			var od := (o["home"] as Vector3).normalized()
+			if Nature.DANGER.has(o["id"]) or (o["home"] as Vector3).distance_to(here) < 40.0:
+				continue
+			if _suits(sp, od) > 0.0 and _suits(Biomes.species(str(o["id"])), gd) > 0.0:
+				var hm: Vector3 = g["home"]
+				g["home"] = o["home"]
+				o["home"] = hm
+				moved = true
+				break
+		if not moved:
+			g["home"] = ground_point(-landing_dir)
+
+
 func _wildlife() -> void:
+	feed_from = feed_points.size()
+	var kept := Baked.of(pid, terrain)
+	if kept.is_empty():
+		await _settle()
+	else:
+		for e0: Array in Biomes.planet_species(pid):
+			species_ids.append(str(e0[0]))
+		for q: Array in kept["pop"]:
+			population.append({"id": q[0], "home": q[1], "n": q[2], "seed": q[3], "nodes": []})
+		feed_points.append_array(kept["feed"])
+	if only_far:
+		return
+	_calm_landing()
+	_stream(9999)
+	# (Dec 25: while a film shows the landing, the first animals are built behind it)
+	while not late_spawn and not spawn_queue.is_empty():
+		_spawn_work(LOAD_SLICE)
+		await _breathe(true)
+	# every species of the planet built once now, behind the loading screen: the first animal of
+	# a species took 30-45 ms to build (a stutter when it appeared) - all later ones are copies
+	var seen := {}
+	for g2: Dictionary in population:
+		var sid := str(g2["id"])
+		if seen.has(sid):
+			continue
+		seen[sid] = true
+		var spd := Biomes.species(sid)
+		for v in int(spd.get("variants", 1)):
+			if Wildlife._protos.has("%s|%d" % [sid, v]):
+				continue
+			var tw := Wildlife.new()
+			tw.visible = false
+			tw.process_mode = Node.PROCESS_MODE_DISABLED
+			add_child(tw)
+			tw.setup(sid, self, landing_dir * (radius - 50.0), v)
+			tw.queue_free()
+		await _breathe()
+
+
+var feed_from := 0               # feeding places from here on belong to the animals (kept in Baked)
+var only_far := false            # (tools/planet_bake.gd)
+var late_spawn := false
+
+
+## Finds a home for every group of animals (seconds of work - normally kept in Baked)
+func _settle() -> void:
 	var list := Biomes.planet_species(pid)
 	# drinking places at the water's edge
 	if water_level > -900.0 and str(biome["water"]) == "ocean":
@@ -1945,6 +2646,20 @@ func _wildlife() -> void:
 			made_c += 1
 			if made_c % 6 == 0:
 				await _breathe()
+	# 1d. (Dec 26) somebody big is there when you step out of the capsule: two different kinds that you can ride
+	var big_ones: Array = []
+	for entry: Array in list:
+		var bsp := Biomes.species(str(entry[0]))
+		if str(bsp["plan"]) == "walker" and float(bsp["size"]) * Wildlife.SCALE >= Wildlife.RIDE_SIZE and not bool(bsp.get("rare", false)) and not bsp.has("home_region"):
+			big_ones.append([-float(bsp["size"]), str(entry[0]), bsp])
+	big_ones.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	for e: Array in big_ones.slice(0, 2):
+		for tries in 260:
+			var wd := _dir_near(landing_dir, rng.randf_range(12.0, 21.0))
+			if wd.angle_to(landing_dir) * radius < 11.0 or _suits(e[2], wd) < (0.5 if tries < 180 else 0.1) or not _free(ground_point(wd), 1.6):
+				continue
+			_add_group(e[1], e[2], wd)
+			break
 	# 2. the rest: random places all over the sphere, a species that likes the spot
 	var attempts := 0
 	while population.size() < total and attempts < total * 12:
@@ -1973,29 +2688,6 @@ func _wildlife() -> void:
 			if r <= 0.0:
 				_add_group(str(c[0]), Biomes.species(str(c[0])), d)
 				break
-	_stream(9999)
-	while not spawn_queue.is_empty():
-		_spawn_work(LOAD_SLICE)
-		await _breathe(true)
-	# every species of the planet built once now, behind the loading screen: the first animal of
-	# a species took 30-45 ms to build (a stutter when it appeared) - all later ones are copies
-	var seen := {}
-	for g2: Dictionary in population:
-		var sid := str(g2["id"])
-		if seen.has(sid):
-			continue
-		seen[sid] = true
-		var spd := Biomes.species(sid)
-		for v in int(spd.get("variants", 1)):
-			if Wildlife._protos.has("%s|%d" % [sid, v]):
-				continue
-			var tw := Wildlife.new()
-			tw.visible = false
-			tw.process_mode = Node.PROCESS_MODE_DISABLED
-			add_child(tw)
-			tw.setup(sid, self, landing_dir * (radius - 50.0), v)
-			tw.queue_free()
-		await _breathe(true)
 
 
 ## Creates the animals of groups that came close, removes far ones. At most `budget` new
@@ -2013,7 +2705,7 @@ func _stream(budget: int) -> void:
 			# keep the group while you hold one of them or one of them is still close to you
 			var keep := false
 			for w in nodes:
-				if is_instance_valid(w) and (w.held or w.position.distance_to(pp) < DESPAWN_DIST):
+				if is_instance_valid(w) and (w.held or w.tame != "" or w.position.distance_to(pp) < DESPAWN_DIST):
 					keep = true
 			if keep:
 				continue
@@ -2177,33 +2869,54 @@ func _update_sun(delta: float) -> void:
 	var warm := smoothstep(0.02, 0.35, sun_height)
 	cur_sun = base_sun * lerpf(direct, 1.0, high)
 	sun.light_color = Color(1.0, 0.55, 0.3).lerp(Color(biome["sun_color"]), lerpf(warm, 1.0, high))
-	cur_ambient = lerpf(0.09, base_ambient, lerpf(daylight, 1.0, high * 0.6))
-	env.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(biome["ambient"]), daylight)
-	env.fog_light_color = Color(biome["fog"]) * lerpf(0.12, 1.0, daylight)
+	# (Dec 23) moonlight: when the sun is down the same lamp shines from the moon, silver-blue
+	if moon == null:
+		_make_moon()
+	moon_dir = (-sun_dir).rotated(Vector3(0.6, 0.2, -0.77).normalized(), 0.55).normalized()
+	moon.position = v + moon_dir * 1500.0
+	moon_mat.set_shader_parameter("sun_dir", sun_dir)
+	var lit_moon := smoothstep(-0.06, -0.24, sun_height) * (1.0 - high)
+	if lit_moon > 0.0:
+		sun.basis = Basis.looking_at(-moon_dir, Vector3.UP if absf(moon_dir.y) < 0.95 else Vector3.RIGHT)
+		cur_sun = 0.60 * lit_moon * smoothstep(-0.06, 0.16, v.normalized().dot(moon_dir))
+		sun.light_color = Color(0.62, 0.74, 1.0)
+	cur_ambient = lerpf(0.42, base_ambient, lerpf(daylight, 1.0, high * 0.6))
+	env.ambient_light_color = Color(0.36, 0.46, 0.80).lerp(Color(biome["ambient"]).lerp(Color.WHITE, 0.35), daylight)
+	env.fog_light_color = (Color(biome["fog"]) * 0.14 + Color(0.020, 0.032, 0.070)).lerp(Color(biome["fog"]), daylight)
 	# weather: clouds hide the sun, fog thickens, wind moves plants and water
 	if weather:
+		var gloom := smoothstep(0.35, 0.75, weather.dark) * (1.0 - high)       # (a storm closes the sky)
 		cur_sun *= 1.0 - weather.dark * 0.65 * (1.0 - high)
 		cur_ambient *= 1.0 - weather.dark * 0.3
 		env.fog_density = base_fog * weather.fog
 		env.fog_light_color = env.fog_light_color.darkened(weather.dark * 0.35)
-		ExploreShaders.set_wind(weather.wind)
+		ExploreShaders.set_wind(weather.wind, weather.wind_dir)
 		ExploreShaders.set_surface(weather.wet, weather.snow)
 		if clouds_mat:
-			clouds_mat.set_shader_parameter("cover", cloud_cover - weather.dark * 0.3)
+			clouds_mat.set_shader_parameter("cover", cloud_cover - weather.dark * 0.3 - gloom * 0.10)
+			clouds_mat.set_shader_parameter("gloom", gloom)
+		atmo_mat.set_shader_parameter("gloom", gloom)
 		if water:
 			water.set_param("wave", weather.waves + swell_boost)
 			water.set_param("chop", weather.chop)
 			water.set_param("rain", weather.rain)
+		if tide_on:
+			tide.set_param("wave", 0.80)
+			tide.set_param("chop", 0.85)
+			tide.set_param("rain", weather.rain)
 	# under the sea: blue-green, thick fog, less light the deeper you are
+	var was_under := underwater > 0.0
 	underwater = 0.0
-	var ws := swim_surface(v) if v.length() > 1.0 else -INF
-	if ws > -INF:
+	var ws := water_top(v) if v.length() > 1.0 else -INF
+	if ws > -INF and dry_at == Vector3.ZERO:
 		var depth := ws - v.length()
 		if depth > 0.02 and terrain.surface_radius(v) < ws - 0.05:
 			underwater = depth
 			var dk := clampf(depth / 25.0, 0.0, 1.0)
 			var look := water_look()
-			var fog_c: Color = look[2]
+			var fog_c: Color = (look[0] as Color).lerp(look[2], 0.25)          # (sunlit water, not grey haze)
+			fog_c.s = minf(fog_c.s * 1.7, 0.9)
+			fog_c.v *= 1.12
 			var deep_c: Color = look[1]
 			# you see about 8-15 m under water (lakes are murkier than the sea)
 			var murk := 1.0 if terrain.lake_surface(v) == -INF else 1.5
@@ -2214,6 +2927,28 @@ func _update_sun(delta: float) -> void:
 			cur_ambient *= lerpf(0.95, 0.45, dk)
 			# water swallows red light first: sunlight turns blue-green and dims with depth
 			sun.light_color = sun.light_color.lerp(Color(0.35, 0.78, 0.85), clampf(0.45 + dk, 0.0, 0.9))
+			env.fog_sun_scatter = 0.30
+	if underwater > 0.0:
+		# (Dec 26) nothing but water as far as you can see: the sky, the clouds and the far coast used to stand
+		# clear and sharp behind 40 m of sea
+		if abyss == null:
+			abyss = MeshInstance3D.new()
+			var ball := SphereMesh.new()
+			ball.radius = 44.0
+			ball.height = 88.0
+			ball.radial_segments = 24
+			ball.rings = 12
+			ball.flip_faces = true
+			abyss.mesh = ball
+			abyss.material_override = WorldProps.std(Color("#1f5a68"), 1.0)
+			abyss.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(abyss)
+		abyss.position = v
+		abyss.visible = true
+	elif was_under:
+		env.fog_sun_scatter = 0.12
+		if abyss != null:
+			abyss.visible = false
 	# under the rainforest canopy: dim, green, humid - little sky light reaches the floor, the air
 	# is hazy with moisture (smoothly as you walk in)
 	if terrain.rain_r > 0.0 and v.length() > 1.0 and underwater <= 0.0:
@@ -2222,8 +2957,8 @@ func _update_sun(delta: float) -> void:
 			cur_ambient *= lerpf(1.0, 0.5, fk)
 			cur_sun *= lerpf(1.0, 0.75, fk)
 			env.ambient_light_color = env.ambient_light_color.lerp(Color(0.42, 0.55, 0.36), fk * 0.6)
-			env.fog_density = lerpf(env.fog_density, maxf(env.fog_density, 0.028), fk)
-			env.fog_light_color = env.fog_light_color.lerp(Color(0.5, 0.6, 0.45) * lerpf(0.15, 1.0, daylight), fk * 0.7)
+			env.fog_density = lerpf(env.fog_density, maxf(env.fog_density, 0.016), fk)
+			env.fog_light_color = env.fog_light_color.lerp(Color(0.40, 0.52, 0.38) * lerpf(0.15, 1.0, daylight), fk * 0.7)
 	if occupied:
 		# the Umbra's grip: the sun is a dull red disc, everything lies in a murky dark haze
 		cur_sun *= 0.32
@@ -2234,8 +2969,11 @@ func _update_sun(delta: float) -> void:
 		env.ambient_light_color = Color(biome["ambient"]).lerp(Color(0.55, 0.2, 0.35), 0.6)
 	if terrain_lod and viewer.length() > 1.0:
 		terrain_lod.update_viewer(viewer)
+	_cloud_shadows(delta, v)
 	env.ambient_light_energy = cur_ambient
-	sun.light_energy = cur_sun
+	amb_c = env.ambient_light_color
+	flash_k = 0.0
+	sun.light_energy = cur_sun * flare_k
 	terrain_mat.set_shader_parameter("sun_dir", sun_dir)
 	atmo_mat.set_shader_parameter("sun_dir", sun_dir)
 	if clouds_mat:
@@ -2243,8 +2981,13 @@ func _update_sun(delta: float) -> void:
 	if sky_body_mat:
 		sky_body_mat.set_shader_parameter("sun_dir", sun_dir)
 	if water:
-		water.set_param("day", daylight)
+		water.set_param("day", daylight * (1.0 - (weather.dark if weather else 0.0) * 0.3))
 		water.set_param("sun_dir", sun_dir)
+	if rivers_node != null and weather != null:
+		rivers_node.light(daylight, sun_dir, clampf(weather.wind * 0.35, 0.05, 0.8), weather.rain)
+	if tide_on:
+		tide.set_param("day", daylight * (1.0 - weather.dark * 0.35))
+		tide.set_param("sun_dir", sun_dir)
 	if mist_mat:
 		mist_mat.set_shader_parameter("light", daylight)
 	if aurora_mat:
@@ -2278,6 +3021,13 @@ func _showcase() -> void:
 		ground_layer.name = "GroundLayer"
 		ground_layer.setup(self, biome["ground"])
 		add_child(ground_layer)
+		await _breathe()
+		meadow = Meadow.new()
+		meadow.setup(self)
+		add_child(meadow)
+		if isles:
+			await _breathe()
+			await isles.grow()
 	for entry: Array in ([] if biome.has("ground") else biome["cover"]):
 		var kind: String = entry[0]
 		var col: Color = entry[3] if entry.size() > 3 else tint
@@ -2314,6 +3064,7 @@ func _showcase() -> void:
 		var savanna := sav_zones.has(terrain.zone_at(d))
 		var tr: Array = Flora.acacia(rng, Color(1.1, 1.15, 0.85)) if savanna else Flora.jungle_tree(rng, tint)
 		var n: Node3D = tr[0]
+		CMesh.merge_deep(n)                    # (Dec 26: one tree was up to 57 separate branches)
 		add_child(n)
 		_stand(n, d, 0.15)
 		n.basis = n.basis.scaled(Vector3.ONE * PLANT_SCALE)
@@ -2338,6 +3089,8 @@ func _showcase() -> void:
 
 var _patch_noise: FastNoiseLite = null
 var ground_layer: GroundLayer = null
+var meadow: Meadow = null           # (Dec 23) the real grass and flowers
+var flare_k := 1.0               # a solar flare: how many times brighter the Sun is now
 var space: SpaceSky = null
 var ambient: AmbientLife = null
 
@@ -2389,6 +3142,149 @@ func _aim_shafts(v: Vector3) -> void:
 
 
 # ================================================================== the mushroom valley (Mycelia)
+var rings: Array[Vector3] = []   # where the fairy rings of Mycelia are
+
+## (Dec 25) The glowing fungi of the valley, all real species: a trail of them from the landing
+## place to the first crossing, tufts along both rims (pink on one side, blue on the other: you
+## always know which one you are on) and shelves on the walls. Instanced like the other plants.
+func _valley_fungi() -> void:
+	var r := RandomNumberGenerator.new()
+	r.seed = 77123
+	var half := terrain.v_width * 0.5
+	var made := {}
+	var put := func(kind: String, v: int, glow: Color, power: float, xf: Transform3D, view: float, big := false) -> void:
+		var k := "%s|%d|%s|%s" % [kind, v, glow.to_html(), big]
+		if not made.has(k):
+			var t := Node3D.new()
+			var mi := MeshInstance3D.new()
+			mi.mesh = Fungi.grown(kind, v, 0 if big else 1)
+			mi.material_override = Fungi.skin(kind, glow, power)
+			t.add_child(mi)
+			t.set_meta("kind", "valley_fungus")
+			made[k] = t
+		var tmpl: Node3D = made[k]
+		_inst_add(tmpl, xf, view, big)
+	var pink := Color("#ff6fb7")
+	var blue := Color("#4ff2ff")
+	var al := -terrain.v_len * 0.5 + 4.0
+	while al < terrain.v_len * 0.5 - 4.0:
+		var mid := terrain.valley_center(al)
+		for side: float in [-1.0, 1.0]:
+			var d := terrain.valley_dir(mid + side * (half + 1.8 + r.randf() * 1.5), al)
+			var kind: String = ["amethyst", "agaric", "honey"][r.randi() % 3] if side < 0.0 else ["verdigris", "inkcap", "horn"][r.randi() % 3]
+			var b := SphereTerrain.surface_basis(d, r.randf() * TAU).scaled(Vector3.ONE * r.randf_range(0.7, 1.35))
+			put.call(kind, r.randi() % 3, pink if side < 0.0 else blue, 2.4, Transform3D(b, terrain.ground_point(d, -0.05)), 60.0)
+		al += r.randf_range(4.0, 8.0)
+	var to := terrain.valley_dir(terrain.valley_center(0.0) - half - 4.0, 0.0)
+	var steps := int(landing_dir.angle_to(to) * radius / 6.0)
+	for i in range(2, steps):
+		var dt := landing_dir.slerp(to, (float(i) + r.randf_range(-0.25, 0.25)) / steps).normalized()
+		var bt := SphereTerrain.surface_basis(dt, r.randf() * TAU).scaled(Vector3.ONE * r.randf_range(0.42, 0.75))
+		put.call(["verdigris", "inkcap", "verdigris"][r.randi() % 3], r.randi() % 3, blue, 2.4, Transform3D(bt, terrain.ground_point(dt, -0.04)), 50.0)
+	for j in 110:
+		var al4 := r.randf_range(-terrain.v_len * 0.5 + 3.0, terrain.v_len * 0.5 - 3.0)
+		var side4 := -1.0 if r.randf() < 0.5 else 1.0
+		var mid4 := terrain.valley_center(al4)
+		var low := terrain.surface_radius(terrain.valley_dir(mid4, al4))
+		var rim := terrain.surface_radius(terrain.valley_dir(mid4 + side4 * (half + 1.5), al4))
+		if rim - low < 3.0:
+			continue
+		var hgt := r.randf_range(low + 1.0, rim - 1.0)
+		# where the wall really is at this height
+		var lo := 0.0
+		var hi := half + 1.5
+		for k2 in 12:
+			var m := (lo + hi) * 0.5
+			if terrain.surface_radius(terrain.valley_dir(mid4 + side4 * m, al4)) < hgt:
+				lo = m
+			else:
+				hi = m
+		var dw := terrain.valley_dir(mid4 + side4 * lo, al4)
+		var inward := terrain.valley_dir(mid4 + side4 * (lo - 1.0), al4) - dw
+		inward = (inward - dw * inward.dot(dw)).normalized()
+		var bw := Basis(dw.cross(inward).normalized(), dw, inward).scaled(Vector3.ONE * r.randf_range(0.8, 2.2))
+		var glow4: Color = [Color("#7dffcf"), pink, Color("#9f8bff"), Color("#ffc84a")][r.randi() % 4]
+		put.call("oyster" if r.randf() < 0.65 else "bracket", r.randi() % 5, glow4, 0.45, Transform3D(bw, dw * hgt - inward * 0.06), 60.0)
+	# shelves on every steep rock round the landing place
+	var hung := 0
+	for j2 in 900:
+		if hung >= 95:
+			break
+		var ds := landing_dir.rotated(SphereTerrain.surface_basis(landing_dir, r.randf() * TAU).x, (r.randf_range(8.5, 13.0) if j2 % 3 == 0 else sqrt(r.randf_range(0.02, 1.0)) * 85.0) / radius).normalized()
+		if terrain.slope(ds) < 0.36:
+			continue
+		var nn := terrain.normal_at(ds)
+		var fw := nn - ds * nn.dot(ds)
+		if fw.length() < 0.5:
+			continue
+		fw = fw.normalized()
+		var sz := r.randf_range(0.6, 1.7)
+		var bs := Basis(ds.cross(fw).normalized(), ds, fw).scaled(Vector3.ONE * sz)
+		put.call("oyster" if r.randf() < 0.6 else "bracket", r.randi() % 5, [pink, Color("#7dffcf"), Color("#ffc84a")][r.randi() % 3], 0.45, Transform3D(bs, terrain.ground_point(ds, -0.3 * sz) - fw * 0.1 * sz), 55.0)
+		hung += 1
+	# at the foot of the walls round the landing place: small ones, one kind beside the other
+	for f in 22:
+		var df := landing_dir.rotated(SphereTerrain.surface_basis(landing_dir, TAU * (f + r.randf_range(-0.3, 0.3)) / 22.0).x, r.randf_range(6.6, 9.2) / radius).normalized()
+		if terrain.slope(df) > 0.45:
+			continue
+		var kf: String = ["chanterelle", "honey", "agaric", "morel", "verdigris", "amethyst", "horn", "inkcap"][(f / 2) % 8]
+		var bf := SphereTerrain.surface_basis(df, r.randf() * TAU).scaled(Vector3.ONE * r.randf_range(0.4, 1.25))
+		put.call(kf, r.randi() % 4, [pink, Color("#ffc84a"), blue, Color("#9f8bff")][r.randi() % 4], 1.3, Transform3D(bf, terrain.ground_point(df, -0.05)), 50.0)
+	# the first thing you see here: groups of big mushrooms round the landing place, one species each
+	var kinds := ["agaric", "chanterelle", "amethyst", "deathcap", "honey", "verdigris", "parasol"]
+	var a0 := r.randf() * TAU
+	for g in 7:
+		var gl: Color = [pink, Color("#ffc84a"), Color("#9f8bff"), Color("#c8ff7d"), Color("#ff9a4a"), blue, Color("#ffc84a")][g]
+		for tr2 in 30:
+			var cg := landing_dir.rotated(SphereTerrain.surface_basis(landing_dir, a0 + TAU * (g + r.randf_range(-0.3, 0.3)) / 7.0).x, r.randf_range(9.0, 15.0 + tr2 * 0.2) / radius).normalized()
+			if not terrain.is_dry(cg) or terrain.slope(cg) > 0.35 or not _free(ground_point(cg), 1.0):
+				continue
+			var hb := r.randf_range(2.0, 3.6)
+			var bb := SphereTerrain.surface_basis(cg, r.randf() * TAU).scaled(Vector3.ONE * hb)
+			put.call(kinds[g], r.randi() % 4, gl, 1.3, Transform3D(bb, terrain.ground_point(cg, -0.08)), 80.0, true)
+			obstacles.append([ground_point(cg) + cg * 0.5, 0.13 * hb])
+			rings.append(cg)
+			for q3 in r.randi_range(4, 7):
+				var dk := cg.rotated(SphereTerrain.surface_basis(cg, r.randf() * TAU).x, r.randf_range(0.9, 3.2) / radius).normalized()
+				if terrain.is_dry(dk) and terrain.slope(dk) < 0.5:
+					var bk := SphereTerrain.surface_basis(dk, r.randf() * TAU).scaled(Vector3.ONE * r.randf_range(0.3, 1.1))
+					put.call(kinds[g], r.randi() % 4, gl, 1.3, Transform3D(bk, terrain.ground_point(dk, -0.05)), 55.0)
+			break
+	# fairy rings: one species in a ring, as it really grows - outwards from one spore, a bit more
+	# every year. The old ones have gaps.
+	for i2 in 16:
+		var c := Vector3.ZERO
+		for tr in 80:
+			var ct := Vector3(r.randfn(), r.randfn(), r.randfn()).normalized()
+			if i2 < 4:
+				ct = landing_dir.rotated(SphereTerrain.surface_basis(landing_dir, r.randf() * TAU).x, r.randf_range(13.0, 62.0) / radius).normalized()
+			var gt := ground_point(ct)
+			if terrain.is_dry(ct) and terrain.slope(ct) < 0.22 and _free(gt, 2.5) and rings.all(func(o: Vector3) -> bool: return o.angle_to(ct) * radius > 17.0):
+				c = ct
+				break
+		if c == Vector3.ZERO:
+			continue
+		var kind2: String = ["agaric", "deathcap", "amethyst", "parasol", "chanterelle", "agaric"][i2 % 6]
+		var g2: Color = [pink, Color("#c8ff7d"), Color("#9f8bff"), Color("#ffc84a")][r.randi() % 4]
+		var rr := r.randf_range(2.2, 4.6)
+		var n2 := int(rr * 6.5)
+		var bc := SphereTerrain.surface_basis(c, r.randf() * TAU)
+		var gap := r.randf() * TAU
+		for q in n2:
+			var an := TAU * (q + r.randf_range(-0.25, 0.25)) / n2
+			if absf(wrapf(an - gap, -PI, PI)) < 0.35:
+				continue
+			var off := (bc.x * cos(an) + bc.z * sin(an)) * rr * r.randf_range(0.92, 1.08)
+			var dq := (c * radius + off).normalized()
+			if not terrain.is_dry(dq):
+				continue
+			var bq := SphereTerrain.surface_basis(dq, r.randf() * TAU).scaled(Vector3.ONE * r.randf_range(0.35, 0.85))
+			put.call(kind2, r.randi() % 4, g2, 1.4, Transform3D(bq, terrain.ground_point(dq, -0.04)), 55.0)
+		rings.append(c)
+	for t2: Node3D in made.values():
+		t2.free()
+
+
 ## Giant mushrooms grow out of the deep valley; their caps are springy platforms.
 ## Three crossings (easy, medium, hard), springs on the valley floor to climb back out,
 ## hanging roots, glowing fungi on the walls and mist at the bottom.
@@ -2424,8 +3320,8 @@ func _valley() -> void:
 			var rim2 := terrain.surface_radius(terrain.valley_dir(mid2 + sx * (half + 2.5), along2))
 			var need := sqrt(2.0 * gravity * (rim2 - floor_r + 2.0)) + 1.0
 			_giant_mushroom(d2, floor_r + 1.3, 1.2, need, {"caps": [Color("#ffb13b")]}, true)
-	# landmarks seen from far away: two towering glowing mushrooms at the ends of the valley,
-	# glowing fungi along both rims, and a trail of glowing mushrooms from the landing place
+	# landmarks seen from far away: two towering glowing mushrooms at the ends of the valley
+	# (the glowing fungi along the rims, on the walls and the trail: _valley_fungi)
 	for along6: float in [-terrain.v_len * 0.5 + 8.0, terrain.v_len * 0.5 - 8.0]:
 		var mid6 := terrain.valley_center(along6)
 		var db := terrain.valley_dir(mid6 + half + 9.0, along6)
@@ -2443,36 +3339,7 @@ func _valley() -> void:
 		add_child(beam)
 		beam.position = db * (terrain.surface_radius(db) + 45.0)
 		beam.basis = SphereTerrain.surface_basis(db, 0.0)
-	var rim_glow := WorldProps.std(Color("#5a2a6a"), 0.6, 0.0, Color("#ff6fb7"), 2.0)
-	var rim_glow2 := WorldProps.std(Color("#1a5a5a"), 0.6, 0.0, Color("#4ff2ff"), 2.0)
-	var al := -terrain.v_len * 0.5 + 4.0
-	while al < terrain.v_len * 0.5 - 4.0:
-		var midr := terrain.valley_center(al)
-		for sx4: float in [-1.0, 1.0]:
-			var dr := terrain.valley_dir(midr + sx4 * (half + 1.8 + rng.randf() * 1.5), al)
-			var gm := MeshInstance3D.new()
-			gm.mesh = CMesh.tube([Vector3(0, 0, 0), Vector3(0, 0.25, 0), Vector3(0, 0.38, 0)], [Vector2(0.55, 0.55), Vector2(0.42, 0.42), Vector2(0.05, 0.05)], 10)
-			gm.material_override = rim_glow if sx4 < 0.0 else rim_glow2
-			deco.add_child(gm)
-			gm.position = terrain.ground_point(dr, 0.6)
-			gm.basis = SphereTerrain.surface_basis(dr, rng.randf() * TAU)
-			var st := MeshInstance3D.new()
-			st.mesh = CMesh.cyl(0.08, 0.12, 0.6, 6)
-			st.material_override = WorldProps.std(Color("#e8dcc8"), 0.8)
-			deco.add_child(st)
-			st.transform = gm.transform * Transform3D(Basis(), Vector3(0, -0.3, 0))
-		al += 6.0
-	var trail_to := terrain.valley_dir(terrain.valley_center(0.0) - half - 4.0, 0.0)
-	var steps := int(landing_dir.angle_to(trail_to) * radius / 7.0)
-	for i5 in range(2, steps):
-		var dtr := landing_dir.slerp(trail_to, float(i5) / steps)
-		var tm := MeshInstance3D.new()
-		tm.mesh = CMesh.tube([Vector3(0, 0, 0), Vector3(0, 0.12, 0), Vector3(0, 0.2, 0)], [Vector2(0.3, 0.3), Vector2(0.24, 0.24), Vector2(0.03, 0.03)], 10)
-		tm.material_override = rim_glow2
-		deco.add_child(tm)
-		tm.position = terrain.ground_point(dtr, 0.25)
-		tm.basis = SphereTerrain.surface_basis(dtr, 0.0)
-	# roots hanging down the walls, glowing fungi on them, mist on the floor
+	# roots hanging down the walls, mist on the floor
 	var root_mat := WorldProps.std(Color("#4a3a2a"), 0.9)
 	for i in 150:
 		var along3 := rng.randf_range(-terrain.v_len * 0.5 + 3.0, terrain.v_len * 0.5 - 3.0)
@@ -2484,24 +3351,22 @@ func _valley() -> void:
 		var lng := rng.randf_range(5.0, 20.0)
 		var inward := (terrain.valley_dir(mid3, along3) * tp.length() - tp).normalized()
 		var mi := MeshInstance3D.new()
-		mi.mesh = CMesh.limb(tp, tp - u * lng, rng.randf_range(0.05, 0.14), 0.02, inward * rng.randf_range(0.4, 1.2), 0.1, 6)
+		# (Dec 25) crooked, as roots are: they feel their way down the wall and thin out
+		var along_w := u.cross(inward).normalized()
+		var rp: Array = [tp - inward * 0.3]
+		var rr2: Array = []
+		var r_r := rng.randf_range(0.05, 0.13)
+		rr2.append(Vector2(r_r, r_r) * 1.25)
+		var off := Vector2.ZERO
+		for q in range(1, 9):
+			var kq := q / 8.0
+			off += Vector2(rng.randf_range(-0.42, 0.42), rng.randf_range(-0.10, 0.20))
+			off.y = clampf(off.y, 0.05, 0.7)
+			rp.append(tp - u * lng * kq + along_w * off.x + inward * (off.y + 0.12))
+			rr2.append(Vector2.ONE * r_r * lerpf(1.0, 0.12, pow(kq, 0.8)) * rng.randf_range(0.8, 1.2))
+		mi.mesh = CMesh.tube(rp, rr2, 5)
 		mi.material_override = root_mat
 		deco.add_child(mi)
-	for j in 110:
-		var along4 := rng.randf_range(-terrain.v_len * 0.5 + 3.0, terrain.v_len * 0.5 - 3.0)
-		var sx3 := -1.0 if rng.randf() < 0.5 else 1.0
-		var mid4 := terrain.valley_center(along4)
-		var dw := terrain.valley_dir(mid4 + sx3 * (half - 0.4), along4)
-		var r0 := terrain.surface_radius(terrain.valley_dir(mid4, along4))
-		var rr := terrain.surface_radius(terrain.valley_dir(mid4 + sx3 * (half + 1.5), along4))
-		var hgt := r0 + rng.randf_range(1.0, rr - r0 - 1.0)
-		var sh := MeshInstance3D.new()
-		var col: Color = [Color("#7dffcf"), Color("#ff6fb7"), Color("#9f8bff"), Color("#ffc84a")][rng.randi() % 4]
-		sh.mesh = CMesh.cyl(rng.randf_range(0.3, 0.7), 0.05, 0.12, 12)
-		sh.material_override = WorldProps.std(col.darkened(0.3), 0.6, 0.0, col, 1.2)
-		deco.add_child(sh)
-		sh.position = dw * hgt
-		sh.basis = SphereTerrain.surface_basis(dw, rng.randf() * TAU)
 	CMesh.merge_deep(deco)
 	if mist_mat == null:
 		mist_mat = ExploreShaders.material("mist", {"tex": Particles.dot_texture(), "color": Color(0.75, 0.55, 0.9, 0.22)})
@@ -2524,52 +3389,49 @@ func _giant_mushroom(d: Vector3, top_r: float, cap_r: float, bounce: float, pal:
 	var h := maxf(0.6, top_r - base_r - cap_r * 0.35)
 	var caps: Array = pal.get("caps", [Color("#c46fd8")])
 	var cap_col: Color = caps[rng.randi() % caps.size()]
-	var stem_mat := WorldProps.std(Color("#e8dcc8").lerp(cap_col, 0.15), 0.8)
+	# (Dec 23) a real giant mushroom: stem with a skirt, a wavy cap you stand on, gills below
+	var glow: Color = [Color("#7dffcf"), Color("#4ff2ff"), Color("#ffc84a")][rng.randi() % 3]
+	if spring:
+		glow = cap_col.lightened(0.25)
 	var sway := Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)) * h * 0.06
-	var stem := MeshInstance3D.new()
-	stem.mesh = CMesh.tube(CMesh.curve(Vector3.ZERO, Vector3(0, h, 0), sway, 8), CMesh.taper(8, cap_r * 0.3, cap_r * 0.18, 0.15), 12, 0.0, 0.12, h)
-	stem.material_override = stem_mat
-	root.add_child(stem)
-	# a frilly ring on the stem and roots at the foot
-	var ring := MeshInstance3D.new()
-	ring.mesh = CMesh.cyl(cap_r * 0.45, cap_r * 0.22, 0.12, 14)
-	ring.material_override = stem_mat
-	ring.position = Vector3(0, h * 0.72, 0) + sway * 0.5
-	root.add_child(ring)
-	for i in 5:
-		var a := TAU * i / 5.0
-		var rt := MeshInstance3D.new()
-		rt.mesh = CMesh.limb(Vector3(0, 0.4, 0), Vector3(cos(a) * cap_r * 0.7, -0.2, sin(a) * cap_r * 0.7), cap_r * 0.1, 0.03, Vector3(0, 0.2, 0), 0.0, 6)
-		rt.material_override = stem_mat
-		root.add_child(rt)
+	var sf := MeshInstance3D.new()
+	sf.mesh = Fungi.grown("trunk", rng.randi() % 6)
+	sf.material_override = Fungi.skin("trunk", glow)
+	# (a real stem: thick at the foot, a torn skirt under the cap; it leans the way the cap sways)
+	sf.transform = Transform3D(Basis(Vector3(cap_r * 2.1, 0, 0), Vector3(sway.x, h + 0.05, sway.z), Vector3(0, 0, cap_r * 2.1)), Vector3.ZERO)
+	root.add_child(sf)
+	# (Dec 25) shelves of oyster mushrooms live on the tall ones
+	if h > 6.0:
+		var sa := rng.randf() * TAU
+		for i in rng.randi_range(2, 4):
+			var k := rng.randf_range(0.14, 0.72)
+			var sm := MeshInstance3D.new()
+			var sk := "oyster" if i % 2 == 0 else "bracket"
+			sm.mesh = Fungi.grown(sk, rng.randi() % 5, 1)
+			sm.material_override = Fungi.skin(sk, glow, 0.5)
+			var out := Vector3(cos(sa), 0, sin(sa))
+			sm.transform = Transform3D(Basis(Vector3.UP, PI * 0.5 - sa).scaled(Vector3.ONE * cap_r * rng.randf_range(0.5, 0.95)), sway * k + Vector3(0, h * k, 0) + out * cap_r * 0.2)
+			sm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(sm)
+			sm.visibility_range_end = 60.0
+			sa += rng.randf_range(1.5, 2.9)
 	# the cap (its own node: it squashes and springs back)
 	var cap := Node3D.new()
 	cap.position = Vector3(0, h, 0) + sway
 	root.add_child(cap)
-	var dome := MeshInstance3D.new()
-	dome.mesh = CMesh.tube([Vector3(0, 0.0, 0), Vector3(0, cap_r * 0.18, 0), Vector3(0, cap_r * 0.32, 0), Vector3(0, cap_r * 0.38, 0)],
-		[Vector2(cap_r, cap_r), Vector2(cap_r * 0.92, cap_r * 0.92), Vector2(cap_r * 0.6, cap_r * 0.6), Vector2(cap_r * 0.05, cap_r * 0.05)], 20, 0.0, 0.06, cap_r)
-	dome.material_override = WorldProps.std(cap_col, 0.55, 0.0, cap_col if spring else Color.BLACK, 0.4)
-	cap.add_child(dome)
-	var gills := MeshInstance3D.new()
-	gills.mesh = CMesh.cyl(cap_r * 0.98, cap_r * 0.3, 0.1, 20)
-	var glow: Color = [Color("#7dffcf"), Color("#4ff2ff"), Color("#ffc84a")][rng.randi() % 3]
-	gills.material_override = WorldProps.std(glow.darkened(0.4), 0.6, 0.0, glow, 1.1)
-	gills.position = Vector3(0, -0.04, 0)
-	cap.add_child(gills)
-	for i2 in rng.randi_range(5, 9):
-		var a2 := rng.randf() * TAU
-		var rr := sqrt(rng.randf()) * cap_r * 0.75
-		var spot := MeshInstance3D.new()
-		spot.mesh = CMesh.ball(cap_r * rng.randf_range(0.06, 0.12), 8, 5)
-		spot.material_override = WorldProps.std(Color("#fff4e0"), 0.5)
-		var yy := cap_r * 0.38 * (1.0 - pow(rr / cap_r, 2.0)) + 0.01
-		spot.position = Vector3(cos(a2) * rr, yy, sin(a2) * rr)
-		spot.scale = Vector3(1, 0.4, 1)
-		cap.add_child(spot)
+	# (a level cap: you stand on it)
+	var cf := MeshInstance3D.new()
+	cf.mesh = Fungi.grown("slab", rng.randi() % 12)
+	cf.material_override = Fungi.skin("slab", glow) if not spring else Fungi.skin("slab", glow, 1.9)
+	cf.scale = Vector3.ONE * cap_r
+	cf.rotation.y = rng.randf() * TAU
+	cap.add_child(cf)
 	_limit_distance(root, 170.0)
 	var top := root.position + root.basis * (cap.position + Vector3(0, cap_r * 0.36, 0))
 	platforms.append({"pos": top, "r": cap_r * 0.92, "bounce": bounce, "node": cap, "t": 9.0, "hit": 0.0})
+	if h > 3.0:
+		# (the stem is solid; not for someone who stands on the cap)
+		obstacles.append([root.position + u, cap_r * 0.26, 0, null, base_r + h - 0.6])
 
 
 ## The cap the player landed on squashes, springs back and puffs out spores
@@ -2597,8 +3459,8 @@ func mushroom_bounce(i: int, landing_speed: float) -> void:
 	sp.position = p
 	sp.emitting = true
 	get_tree().create_timer(2.0).timeout.connect(sp.queue_free)
-	play_sfx("thud", 0.5 + float(pf["hit"]) * 0.4)
-	play_sfx("chirp", 0.35)
+	play_sfx("jump", 0.8)
+	play_sfx("land", 0.25 + float(pf["hit"]) * 0.2, null, 7.0, 1.5)
 
 
 func _animate_platforms(delta: float) -> void:
@@ -2625,8 +3487,82 @@ func _animate_platforms(delta: float) -> void:
 ## F4: switch the optimisations on / off (to compare speed)
 func set_optimize(on: bool) -> void:
 	optimize = on
-	sun.directional_shadow_max_distance = 40.0 if on else 120.0
-	RenderingServer.directional_shadow_atlas_set_size(2048 if on else 4096, true)
+	sun.directional_shadow_max_distance = 26.0 if on else 120.0
+	RenderingServer.directional_shadow_atlas_set_size((2048 if Gfx.sharp() else 1024) if on else 4096, true)
+	if env:
+		env.glow_enabled = not on
+
+
+## (Dec 26) The nearest small animals throw a shadow too (all of them would be drawn twice otherwise);
+## the one you ride or hold always does
+var crowd: Crowd = null          # (Dec 26) nobody walks through anybody
+const SHADES := 8
+const SHADE_DIST := 13.0
+var _shade_t := 0.0
+func _shades(delta: float) -> void:
+	_shade_t -= delta
+	if _shade_t > 0.0:
+		return
+	_shade_t = 0.3
+	var pp := player_pos()
+	var near: Array = []
+	for w: Wildlife in animals:
+		if not is_instance_valid(w) or not w.small_one() or w.ridden or w.held:
+			continue
+		var d := w.position.distance_to(pp) - (2.0 if w.shade else 0.0)      # (no coming and going at the edge)
+		if w.visible and d < SHADE_DIST:
+			near.append([d, w])
+		else:
+			w.set_shade(false)
+	near.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	var most := int(SHADES * clampf(detail_k, 0.4, 1.0))
+	for i in near.size():
+		(near[i][1] as Wildlife).set_shade(i < most)
+
+
+## The grass lies down around the animals next to you - in a meadow taller than a mouse you
+## would never see one. [animal or null, 0..1 how far trodden down, last place, radius]
+var _spots: Array = []
+var _spot_t := 0.0
+func _trample(delta: float) -> void:
+	if meadow == null:
+		return
+	if _spots.is_empty():
+		for i in ExploreShaders.BEASTS:
+			_spots.append([null, 0.0, Vector3.ZERO, 0.0])
+			ExploreShaders.set_beast(i, Vector3.ZERO, 0.0)
+	_spot_t -= delta
+	if _spot_t <= 0.0:
+		_spot_t = 0.25
+		var pp := player_pos()
+		var near: Array = []
+		for w: Wildlife in animals:
+			if is_instance_valid(w) and w.visible and w.on_ground():
+				var d := w.position.distance_squared_to(pp)
+				if d < 169.0:
+					near.append([d, w])
+		near.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+		near.resize(mini(near.size(), _spots.size()))
+		var want: Array = near.map(func(e: Array) -> Wildlife: return e[1])
+		for s: Array in _spots:
+			if s[0] != null and (not is_instance_valid(s[0]) or not want.has(s[0])):
+				s[0] = null
+			elif s[0] != null:
+				want.erase(s[0])
+		for s: Array in _spots:
+			if s[0] == null and float(s[1]) <= 0.0 and not want.is_empty():
+				s[0] = want.pop_front()
+	for i in _spots.size():
+		var s: Array = _spots[i]
+		var on: bool = s[0] != null and is_instance_valid(s[0])
+		if not on and float(s[1]) <= 0.0:
+			continue
+		if on:
+			var w: Wildlife = s[0]
+			s[2] = w.position
+			s[3] = 0.24 + w.size * 0.95
+		s[1] = move_toward(float(s[1]), 1.0 if on else 0.0, delta * 1.6)
+		ExploreShaders.set_beast(i, s[2], float(s[3]) * smoothstep(0.0, 1.0, float(s[1])))
 
 
 func _process(delta: float) -> void:
@@ -2642,6 +3578,13 @@ func _update_frame(delta: float) -> void:
 		_animate_platforms(delta)
 	if player:
 		ExploreShaders.set_player(player.global_position if player is Explorer else Vector3(0, -9999, 0))
+		_trample(delta)
+		_shades(delta)
+		if crowd == null:
+			crowd = Crowd.new(self)
+		crowd.step(delta)
+	if not fruits.is_empty():
+		_fly_fruits(delta)
 	stream_t -= delta
 	if stream_t <= 0.0:
 		stream_t = 0.25
@@ -2680,7 +3623,8 @@ func _lightning(delta: float) -> void:
 		_strike()
 	flash = maxf(0.0, flash - delta * 2.5)
 	var f := flash * (0.6 + 0.4 * sin(t * 60.0))
-	env.ambient_light_energy = cur_ambient + f * 2.5
+	flash_k = f * 2.5
+	env.ambient_light_energy = cur_ambient + flash_k
 	sun.light_energy = cur_sun + f * 1.5
 	if clouds_mat:
 		clouds_mat.set_shader_parameter("flash", f)
@@ -2719,12 +3663,9 @@ func _strike() -> void:
 		add_child(bolt_light)
 	bolt_light.position = ground + u * 15.0
 	flash = 1.0
-	if thunder:
+	if ears:
 		var dist := pp.distance_to(ground)
-		get_tree().create_timer(dist / 340.0 * 2.0, false).timeout.connect(func():
-			if is_instance_valid(thunder):
-				thunder.volume_db = linear_to_db(clampf(1.4 - dist / 120.0, 0.25, 1.0))
-				thunder.play())
+		get_tree().create_timer(dist / 340.0 * 2.0, false).timeout.connect(_thunder_at.bind(dist, ground))
 
 
 func _bolt_segment(a: Vector3, b: Vector3, mat: Material, r: float) -> void:
@@ -2741,3 +3682,9 @@ func _bolt_segment(a: Vector3, b: Vector3, mat: Material, r: float) -> void:
 	var axis := Vector3.UP.cross(dir)
 	if axis.length() > 0.001:
 		mi.basis = Basis(axis.normalized(), Vector3.UP.angle_to(dir))
+
+
+## The thunder of a lightning strike, a moment later (bound to the world: no lambda that
+## outlives it)
+func _thunder_at(dist: float, from: Vector3) -> void:
+	play_sfx("thunder" if dist < 70.0 else "thunder_far", clampf(1.4 - dist / 120.0, 0.35, 1.0), from, 0.0)

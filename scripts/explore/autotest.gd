@@ -80,6 +80,10 @@ func start() -> void:
 				await test_coast()
 			"tsunami_storm":
 				await test_tsunami(false)
+			"wave_ride":
+				await test_wave_ride()
+			"crowd":
+				await test_crowd()
 			"tsunami_weapon":
 				await test_tsunami(true)
 			"perf":
@@ -120,6 +124,8 @@ func start() -> void:
 				await test_save()
 			"travel":
 				await test_travel()
+			"tempers":
+				await test_tempers()
 			"creatures":
 				await test_creatures()
 			"water":
@@ -130,6 +136,14 @@ func start() -> void:
 				await test_features()
 			"walk":
 				await test_walk()
+			"orbs":
+				await test_orbs()
+			"keys":
+				await test_keys()
+			"hazards":
+				await test_hazards()
+			"isle_ride":
+				await test_isle_ride()
 			"battle_perf":
 				await test_battle_perf(int(parts[1]) if parts.size() > 1 else 3, parts[2] if parts.size() > 2 else "base")
 			"shot":
@@ -202,6 +216,8 @@ func on_foot(p: Vector3, face: Vector3) -> Explorer:
 	var ex := screen.explorer
 	ex.place(u * world.radius, face)
 	ex.process_mode = Node.PROCESS_MODE_INHERIT
+	if screen.pilot.inside:
+		screen.pilot.set_inside(false)
 	screen.call("_set_mode", "foot")
 	# (after the mode: _set_mode only gives control when the mouse is captured)
 	ex.visible = true
@@ -212,6 +228,7 @@ func on_foot(p: Vector3, face: Vector3) -> Explorer:
 func in_capsule() -> Capsule:
 	free_cam()
 	screen.explorer.visible = false
+	screen.pilot.set_inside(true)
 	screen.call("_set_mode", "capsule")
 	screen.capsule.controls = true
 	return screen.capsule
@@ -297,6 +314,9 @@ func _wait(s: float) -> void:
 
 
 func shot(name: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		await get_tree().process_frame
+		return
 	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
 	if img.get_width() > 1280:
@@ -359,7 +379,7 @@ func test_crater() -> void:
 			pts.append(along(p, sqrt(float(i * i + j * j)), atan2(float(j), float(i))) if (i != 0 or j != 0) else p)
 	var h0 := _heights(pts)
 	var n0 := world.terrain.deform.size()
-	world.blast(surf(p, 0.0), Cannon.POWER)
+	world.blast(surf(p, 0.0), 1.8)
 	var h1 := _heights(pts)
 	var c1: Array = world.terrain.deform[n0]
 	var r1 := float(c1[1])
@@ -367,18 +387,18 @@ func test_crater() -> void:
 	await _wait(2.0)
 	await shot("crater_1_one_shot")
 	# the same spot again: deeper, never filled in
-	world.blast(surf(p, 0.0), Cannon.POWER)
+	world.blast(surf(p, 0.0), 1.8)
 	var h2 := _heights(pts)
 	_report("shot 2 same spot", pts, p, h1, h2, r1)
 	await _wait(1.5)
 	await shot("crater_2_same_spot")
 	# overlapping shots
 	var p3 := along(p, r1 * 1.1, 0.3)
-	world.blast(surf(p3, 0.0), Cannon.POWER)
+	world.blast(surf(p3, 0.0), 1.8)
 	var h3 := _heights(pts)
 	_report("shot 3 overlapping", pts, p3, h2, h3, r1)
 	var p4 := along(p, r1 * 1.2, 2.4)
-	world.blast(surf(p4, 0.0), Cannon.POWER * 1.8)
+	world.blast(surf(p4, 0.0), 1.8 * 1.8)
 	var h4 := _heights(pts)
 	_report("shot 4 overlapping heavy", pts, p4, h3, h4, r1 * 1.8)
 	await _wait(3.0)
@@ -592,11 +612,7 @@ func test_tsunami(weapon: bool) -> void:
 	if _gone(tag):
 		return
 	if weapon:
-		var from := screen.capsule.position + screen.capsule.position.normalized() * 20.0
-		var ok := screen.cannon.fire(from, origin * world.water_radius(), Vector3.ZERO, true)
-		log_line("%s: heavy shell fired=%s" % [tag, str(ok)])
-		await _wait(4.0)
-		log_line("%s: tsunamis on the sea after the blast: %d" % [tag, world.water.tsunami_count()])
+		log_line("%s: (the cannon is gone)" % tag)
 	else:
 		world.weather.set_kind(2)
 		# the storm's own start (as in the game), then aimed at the coast the camera watches
@@ -788,14 +804,16 @@ func _cost_breakdown() -> void:
 	var base_t := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
 	var rows: Array = []
 	for key: String in groups:
-		for g: GeometryInstance3D in groups[key]:
+		var gs: Array = groups[key].filter(func(g: Variant) -> bool: return is_instance_valid(g))
+		for g: GeometryInstance3D in gs:
 			g.visible = false
 		await get_tree().process_frame
 		await get_tree().process_frame
 		var dd := base_d - RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 		var dt := base_t - RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-		for g: GeometryInstance3D in groups[key]:
-			g.visible = true
+		for g: Variant in gs:
+			if is_instance_valid(g):
+				(g as GeometryInstance3D).visible = true
 		rows.append([dd, dt, key, (groups[key] as Array).size()])
 	rows.sort_custom(func(x: Array, y: Array) -> bool: return int(x[0]) > int(y[0]))
 	# the instanced plants by kind: triangles of every copy in view range (near/far version)
@@ -1071,7 +1089,7 @@ func test_camera() -> void:
 					steps_h.append("%.3f/%.3f" % [world.walk_radius(q3) - world.walk_radius(ex.position), world.terrain.surface_radius(q3) - world.terrain.surface_radius(ex.position)])
 				log_line("camera spot %d stuck: state %s, slope %.2f, dry %s, capsule %.1f m, obstacles %s, ground ahead drawn/true %s, on ground %s, platform %d" % [i, ex.water_state, world.terrain.slope(ex.position.normalized()), str(world.terrain.is_dry(ex.position.normalized())), ex.position.distance_to(screen.capsule.position), str(near), str(steps_h), str(ex.on_ground), ex.platform])
 			moved_min = minf(moved_min, dm)
-			if fp and ex.head and ex.head.visible:
+			if fp and not ex.suit.first:
 				head_ok = false
 			await shot("camera_%d_%s" % [i, "first" if fp else "third"])
 		log_line("camera spot %d: walked %s m (third, first person)" % [i, ", ".join(walked)])
@@ -1132,12 +1150,15 @@ func test_walls() -> void:
 			var key := str(c.snapped(Vector3.ONE))
 			if seen.has(key) or r < 0.3 or r > 6.0 or (o.size() > 2 and int(o[2]) == 2):
 				continue
+			if o.size() > 4 and float(o[4]) - c.length() < 1.3:
+				continue                      # (a low rock: you step up on it)
 			seen[key] = true
 			var cu := c.normalized()
 			var start := along(cu, r + 3.0, k * 0.7)
 			if not world.terrain.is_dry(start) or world.terrain.slope(start) > 0.3:
 				continue
 			var ex := on_foot(start, c - start * world.radius)
+			var up0 := worst_up
 			await _wait(0.6)
 			hold(KEY_W, true)
 			hold(KEY_SHIFT, true)
@@ -1150,6 +1171,8 @@ func test_walls() -> void:
 				worst_up = maxf(worst_up, ex.position.length() - world.walk_radius(ex.position))
 			hold(KEY_W, false)
 			hold(KEY_SHIFT, false)
+			if worst_up > up0 and worst_up > 0.35:
+				log_line("walls: lifted %.2f m at obstacle %s (r %.2f, %s), platform %d, on ground %s, valley %s" % [worst_up, c.snapped(Vector3.ONE * 0.1), r, o.slice(2), ex.platform, ex.on_ground, world.terrain.valley_coords(c.normalized()) if world.terrain.has_valley else ""])
 			if tested == 0:
 				await shot("walls_0")
 			tested += 1
@@ -1190,6 +1213,14 @@ func test_flight() -> void:
 	result("boost_camera", drift < 60.0, "capsule stays in place on the screen (%.0f px)" % drift)
 
 
+## Waits until you are on foot / in the capsule (the door takes its time), 12 seconds at most
+func _until(m: String) -> void:
+	for k in 24:
+		await _wait(0.5)
+		if str(screen.mode) == m:
+			return
+
+
 ## Landing on flat ground, getting out and back in
 func test_landing() -> void:
 	var p := flat_land(20.0)
@@ -1206,11 +1237,11 @@ func test_landing() -> void:
 	var landed := cap.landed
 	await shot("landing_0_landed")
 	screen.call("_get_out")
-	await _wait(2.5)
+	await _until("foot")
 	var out_ok := str(screen.mode) == "foot"
 	await shot("landing_1_out")
 	screen.call("_get_in")
-	await _wait(2.5)
+	await _until("capsule")
 	var in_ok := str(screen.mode) == "capsule"
 	cap.controls = true
 	# take off again
@@ -1398,8 +1429,21 @@ func test_ride() -> void:
 	await _wait(0.5)
 	var on := screen.riding == best
 	var p0 := best.position
+	for q0 in 8:                          # (not straight up a cliff)
+		if float(screen.call("_ride_floor", best.position + ex.heading * 1.5, best.position.length())) - best.position.length() < 0.7:
+			break
+		ex.heading = ex.heading.rotated(best.position.normalized(), PI / 4.0)
 	hold(KEY_W, true)
-	await _wait(3.0)
+	var ln := ""
+	for q in 12:
+		await _wait(0.25)
+		ln += "%.1f(%.1f%s) " % [best.position.distance_to(p0), screen.ride_vel.length(), " blocked" if world.walk_blocked(best.position + best.heading * 0.4) else ""]
+		if q == 3:
+			var fwd3 := ex.heading
+			for z: float in [0.1, 0.3, 0.6]:
+				var to := best.position + fwd3 * z
+				ln += "[%.1f m on: %.2f m higher, blocked %s] " % [z, float(screen.call("_ride_floor", to, best.position.length())) - best.position.length(), str(world.walk_blocked(to))]
+	log_line("ride: metres (speed) every quarter of a second: %s, pushes %d" % [ln, world.crowd.shoved if world.crowd != null else -1])
 	hold(KEY_W, false)
 	var moved := best.position.distance_to(p0)
 	await shot("ride_0_riding")
@@ -1702,6 +1746,147 @@ func test_flood_react() -> void:
 	result("flood_capsule", max_fd < 0.25 or cap_lift > 0.1, "capsule lifted %.2f m" % cap_lift)
 
 
+## (Dec 26) A tsunami comes while you swim on a capybara, and once more while you swim yourself: you are
+## lifted over it, tilted and carried along - it does not run over your head
+func test_wave_ride() -> void:
+	var land := world.landing_dir
+	var spot := Vector3.ZERO
+	for k in 400:
+		var q := along(land, 30.0 + (k / 24) * 8.0, TAU * (k % 24) / 24.0)
+		if world.terrain.sea_depth(q) > 7.0 and world.terrain.sea_depth(q) < 16.0:
+			spot = q
+			break
+	var from := Vector3.ZERO
+	var best := 5.0
+	for k in 24:
+		var q := along(spot, 75.0, TAU * k / 24.0)
+		var dep := world.terrain.sea_depth(q)
+		if dep > best:
+			best = dep
+			from = q
+	if spot == Vector3.ZERO or from == Vector3.ZERO:
+		result("wave_ride", false, "no open sea found")
+		return
+	for turn in 2:
+		var ex := on_foot(spot, from * world.radius - spot * world.radius)
+		ex.place(spot * world.water_radius(), (from - spot).normalized())
+		ex.position = spot * (world.water_radius() - 0.3)       # (place() puts him on the sea floor)
+		ex.water_state = "swim"
+		await _wait(0.5)
+		var w: Wildlife = null
+		if turn == 0:
+			w = Wildlife.new()
+			world.add_child(w)
+			w.setup("capybara", world, spot * world.water_radius(), 5)
+			world.animals.append(w)
+			screen.call("_mount", w)
+			await _wait(2.0)
+		var who := "capybara" if turn == 0 else "swimmer"
+		world.water.add_tsunami(from * world.water_radius(), 6.5, 8.5, 8.0)
+		var t0 := world.t
+		var high := 0.0
+		var top := 0.0
+		var off := 0.0
+		var lean := 0.0
+		var under := 0.0
+		var p0 := ex.position
+		var moved := 0.0
+		var shots := 0
+		var line := ""
+		var tick := 0.0
+		while world.t - t0 < 21.0:
+			await get_tree().process_frame
+			var dt := get_process_delta_time()
+			var me: Vector3 = w.position if w != null else ex.position
+			var wave := world.wave_at(me)
+			var h := me.length() - world.water_radius()
+			high = maxf(high, h)
+			top = maxf(top, wave)
+			off = maxf(off, wave - h)
+			if w != null:
+				lean = maxf(lean, w.basis.y.angle_to(me.normalized()))
+			if world.underwater > 0.05:
+				under += dt
+			moved = maxf(moved, me.distance_to(p0))
+			tick -= dt
+			if tick <= 0.0 and wave > 0.8:
+				tick = 0.5
+				line += "%.1f/%.1f " % [h, wave]
+			var want := [1.2, 3.5, 5.0]
+			if shots < 3 and wave > want[shots]:
+				await shot("wave_%s_%d" % [who, shots])
+				shots += 1
+		log_line("wave under the %s: own height / water: %s" % [who, line])
+		result("wave_%s" % who, top > 3.0 and high > top - 1.3 and off < 2.4 and under < 1.0, "wave %.1f m, lifted to %.1f m, deepest %.1f m under it, tilted %.0f deg, carried %.0f m, %.1f s under water" % [top, high, off, rad_to_deg(lean), moved, under])
+		if w != null:
+			screen.call("_dismount")
+			world.animals.erase(w)
+			w.queue_free()
+			await _wait(1.0)
+			var at := ex.position.length() - world.water_radius()
+			result("off_into_the_sea", ex.water_state == "swim" and at > -1.5, "%s, %.1f m from the surface" % [ex.water_state, at])
+		await _wait(18.0)
+
+
+## (Dec 26) Nobody walks through anybody: the herds are watched for a while, then six animals are sent
+## through each other's places
+func test_crowd() -> void:
+	var g0: Dictionary = {}
+	for g: Dictionary in world.population:
+		if str(Biomes.species(str(g["id"]))["plan"]) in ["walker", "hopper", "crawler"] and float(Biomes.species(str(g["id"]))["size"]) > 0.3 and (g0.is_empty() or (g["home"] as Vector3).distance_to(world.landing_dir * world.radius) < (g0["home"] as Vector3).distance_to(world.landing_dir * world.radius)):
+			g0 = g
+	if g0.is_empty():
+		result("crowd", false, "no herd")
+		return
+	var c := (g0["home"] as Vector3).normalized()
+	on_foot(along(c, 7.0, 0.0), c * world.radius)
+	await _wait(3.0)
+	var team: Array = []
+	for k in 6:
+		var w := Wildlife.new()
+		world.add_child(w)
+		w.setup(str(g0["id"]), world, world.ground_point(along(c, 3.2, TAU * k / 6.0) * world.radius), 11 + k)
+		world.animals.append(w)
+		team.append(w)
+	await _wait(1.0)
+	var deep := 0.0
+	var secs := 0.0
+	var bad := 0.0
+	var n0 := world.crowd.shoved
+	while secs < 16.0:
+		await get_tree().process_frame
+		var dt := get_process_delta_time()
+		secs += dt
+		for k in team.size():
+			var w: Wildlife = team[k]
+			if not is_instance_valid(w):
+				continue
+			if w.state != "move" or fmod(secs, 4.0) < dt:
+				w.state = "move"
+				w.partner = null
+				w.target = world.ground_point(along(c, 3.2, TAU * ((k + 3 * (1 + int(secs / 4.0))) % 6) / 6.0) * world.radius)
+		var worst := 0.0
+		for i in team.size():
+			for j in range(i + 1, team.size()):
+				var a: Wildlife = team[i]
+				var b: Wildlife = team[j]
+				var sa := Crowd.shape(a)
+				var sb := Crowd.shape(b)
+				var need := float(sa[1]) + float(sb[1])
+				for x: float in [-1.0, 1.0]:
+					for y: float in [-1.0, 1.0]:
+						worst = maxf(worst, (need - (a.position + a.heading * float(sa[0]) * x).distance_to(b.position + b.heading * float(sb[0]) * y)) / need)
+		if secs > 1.0:
+			deep = maxf(deep, worst)
+			if worst > 0.35:
+				bad += dt
+	log_line("crowd: %s, shape %s, %d pushes, deepest overlap %.0f %%, %.1f s more than a third" % [g0["id"], str(Crowd.shape(team[0])), world.crowd.shoved - n0, deep * 100.0, bad])
+	result("crowd", world.crowd.shoved > n0 and bad < 0.6, "deepest %.0f %%, %.1f s too close" % [deep * 100.0, bad])
+	for w: Wildlife in team:
+		world.animals.erase(w)
+		w.queue_free()
+
+
 ## A capybara sent into the water swims (body low, head up)
 func test_capy_swim() -> void:
 	var b := beach()
@@ -1794,9 +1979,15 @@ func test_travel() -> void:
 		result("travel", false, "no other planet")
 		return
 	var t0 := Time.get_ticks_msec()
-	screen.travel_to(to)
+	Game.capsule["hull"] = 100.0
+	on_foot(along(world.landing_dir, 3.0, 0.5), world.landing_dir * world.radius)
+	await _wait(0.5)
+	screen.pilot.board()
+	screen.pilot.dest = to
+	screen.pilot.launch()
+	log_line("travel: inside %s, phase %s" % [str(screen.pilot.inside), screen.pilot.phase])
 	var arrived: ExploreScreen = null
-	while Time.get_ticks_msec() - t0 < 120000:
+	while Time.get_ticks_msec() - t0 < 400000:
 		await _wait(0.5)
 		var s: Variant = main.get("screen")
 		if s is ExploreScreen and s != screen and (s as ExploreScreen).ready_done:
@@ -2512,3 +2703,340 @@ func test_walk() -> void:
 	log_line("%s walk: %s  ·  %.0f draws, %.0fk tris on average  ·  %s  ·  walked %.0f m" % [planet, _spread(times), draws / n, tris / n / 1000.0, Prof.summary(), ex.position.distance_to(along(d, 5.0, 0.0) * world.radius)])
 	await shot("%s_walk_end" % planet)
 	result("%s_walk" % planet, Prof.hitches <= 3, Prof.summary())
+
+
+# ================================================================== orbs and islands (Dec 23)
+func tap(code: Key) -> void:
+	hold(code, true)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	hold(code, false)
+
+
+## Catches three animals with the real key (1), walks to the capsule and waits until all orbs are home
+func test_orbs() -> void:
+	var got := 0
+	var before := Game.cargo.size()
+	var tried: Array = []
+	for k in 6:
+		if got >= 3:
+			break
+		var w: Wildlife = null
+		var from := screen.explorer.position if k > 0 else world.landing_dir * world.radius
+		for a: Wildlife in world.animals:
+			if a.held or tried.has(a) or Nature.orbs_needed(a.species_id) > 1 or screen.orbs.why_not(a) != "" or a.flies() or not world.terrain.is_dry(a.position.normalized()):
+				continue
+			if w == null or a.position.distance_to(from) < w.position.distance_to(from):
+				w = a
+		if w == null:
+			break
+		tried.append(w)
+		var u := w.position.normalized()
+		var at := along(u, 5.0, float(k))
+		on_foot(at, w.position - at * world.radius)
+		await _wait(0.6)
+		if _gone("orbs") or not is_instance_valid(w):
+			return
+		var ex := screen.explorer
+		for q0 in 6:
+			aim_at(w)
+			await _wait(0.08)
+		log_line("orbs: %s %.1f m away, aim %s" % [w.title, w.position.distance_to(ex.position), screen.orbs.aim.title if is_instance_valid(screen.orbs.aim) else "-"])
+		var n0 := Game.cargo.size()
+		await tap(KEY_1)
+		await _wait(0.3)
+		await shot("orb_%d_a" % k)
+		var close := 99.0
+		var held := false
+		for q in 24:
+			for q2 in 15:
+				await get_tree().process_frame
+				if not is_instance_valid(w):
+					break
+				held = held or w.held
+				for o: Dictionary in screen.orbs.list:
+					if o["w"] == null:
+						close = minf(close, (o["pos"] as Vector3).distance_to(Orbs.mid_of(w)))
+			if Game.cargo.size() > n0:
+				break
+		if Game.cargo.size() > n0:
+			got += 1
+		else:
+			log_line("orbs: missed, %.2f m past it (%.2f m big, %d orbs needed, in an orb %s, moving %.1f m/s)" % [close, w.size if is_instance_valid(w) else 0.0, Nature.orbs_needed(w.species_id) if is_instance_valid(w) else 0, held, w.vel_now.length() if is_instance_valid(w) else 0.0])
+		await shot("orb_%d_b" % k)
+	result("orb_catch", got >= 3, "%d caught of %d tries, cargo %d -> %d, following %d" % [got, tried.size(), before, Game.cargo.size(), screen.orbs.list.size()])
+	# along with the player
+	var ex2 := screen.explorer
+	hold(KEY_W, true)
+	await _wait(3.0)
+	hold(KEY_W, false)
+	await shot("orb_chain")
+	var far := 0.0
+	for o: Dictionary in screen.orbs.list:
+		far = maxf(far, (o["pos"] as Vector3).distance_to(ex2.position))
+	result("orb_follow", far < 8.0, "the last orb is %.1f m behind" % far)
+	var cd := screen.capsule.position.normalized()
+	ex2.place(along(cd, 3.0, 1.0) * world.radius, cd)
+	var t := 0.0
+	while t < 12.0 and not screen.orbs.list.is_empty():
+		await _wait(0.5)
+		t += 0.5
+	result("orb_home", screen.orbs.list.is_empty(), "%d orbs left after %.1f s, cargo %d" % [screen.orbs.list.size(), t, Game.cargo.size()])
+	await shot("orb_home")
+
+
+## Both disasters of the planet from the warning to the end, while you stand next to the capsule
+func test_hazards() -> void:
+	for i in 2:
+		var u := world.landing_dir
+		var ex := on_foot(u * world.radius, SphereTerrain.surface_basis(u, 0.0).z)
+		await _wait(1.0)
+		screen.hp = 100.0
+		screen.test_hazard = true
+		screen.start_hazard(i)
+		var id := str(screen.hz()[0])
+		Engine.time_scale = 2.0
+		var rows: Array = []
+		var top := 0.0
+		var ko := 0
+		var t := 0.0
+		var next := 0.0
+		var at := ex.position
+		var slid := 0.0
+		while screen.hz_state != "calm" and t < 200.0:
+			await get_tree().process_frame
+			t += get_process_delta_time()
+			top = maxf(top, screen.exposure)
+			if ex.position.distance_to(at) > 6.0:
+				ko += 1                        # (you woke up somewhere else, or were carried away)
+			elif not ex.swimming:
+				slid += ex.position.distance_to(at)
+			at = ex.position
+			if t >= next:
+				next += 12.0
+				rows.append("%.0f s %s: safe %.1f, out %.2f, hp %.0f, height %.1f%s, lift %.1f, wind %.1f" % [t, screen.hz_state, screen.disasters.safety(ex.position), screen.exposure, screen.hp, ex.position.length() - world.radius, " swims" if ex.swimming else "", screen.capsule.lift_h, float(world.weather.wind)])
+				if rows.size() % 2 == 0:
+					await shot("hz_%s_%d" % [id, rows.size()])
+		Engine.time_scale = 1.0
+		screen.test_hazard = false
+		for r: String in rows:
+			log_line("hazard %s  %s" % [id, r])
+		result("hazard_%s" % id, screen.hz_state == "calm" and (top > 0.9 or str(id) in ["stampede", "eruption", "ball", "geyser", "spout", "quake", "bats", "flare"]), "over after %.0f s, worst exposure %.2f, moved while standing %.1f m, jumps %d" % [t, top, slid, ko])
+		await _wait(4.0)
+
+
+func _button(b: MouseButton, on: bool) -> void:
+	var e := InputEventMouseButton.new()
+	e.button_index = b
+	e.pressed = on
+	e.position = Vector2(200, 200)
+	Input.parse_input_event(e)
+
+
+## The zoom (L held, L tapped, wheel), K = 1, and the door of the capsule with an animal behind it
+func test_keys() -> void:
+	var u := world.landing_dir
+	var ex := on_foot(u * world.radius, SphereTerrain.surface_basis(u, 0.0).z)
+	await _wait(1.0)
+	hold(KEY_L, true)
+	await _wait(1.5)
+	var z1 := ex.zoom
+	var fov1 := screen.cam.fov
+	await shot("zoom_l")
+	_button(MOUSE_BUTTON_WHEEL_UP, true)
+	_button(MOUSE_BUTTON_WHEEL_UP, false)
+	_button(MOUSE_BUTTON_WHEEL_UP, true)
+	_button(MOUSE_BUTTON_WHEEL_UP, false)
+	await _wait(1.0)
+	var z2 := ex.zoom
+	hold(KEY_L, false)
+	await _wait(1.5)
+	var z3 := ex.zoom
+	screen._zoom_t = 0.0
+	hold(KEY_L, true)
+	Input.flush_buffered_events()
+	screen._zoom(0.01)
+	hold(KEY_L, false)
+	Input.flush_buffered_events()
+	screen._zoom(0.01)
+	await _wait(1.5)
+	var z4 := ex.zoom
+	hold(KEY_L, true)
+	await _wait(0.3)
+	hold(KEY_L, false)
+	await _wait(1.5)
+	var z5 := ex.zoom
+	result("zoom", z1 > 2.5 and z2 > z1 * 1.4 and z3 < 1.01 and z4 > 2.5 and z5 < 1.01, "held %.1f (fov %.0f), wheel %.1f, let go %.1f, tapped %.1f, again %.1f" % [z1, fov1, z2, z3, z4, z5])
+	# an animal right behind the capsule, the capsule in front of you
+	var w: Wildlife = null
+	for a: Wildlife in world.animals:
+		if not a.held and screen.orbs.why_not(a) == "" and not a.flies() and (w == null or a.size < w.size):
+			w = a
+	if w == null:
+		return
+	var cap := screen.capsule
+	var cu := cap.position.normalized()
+	var side := SphereTerrain.surface_basis(cu, 0.0).x
+	for key: Key in [KEY_1, KEY_K]:
+		on_foot(u * world.radius, side)
+		cu = cap.position.normalized()
+		var from := along(cu, 3.4, PI * 0.5)
+		var away := (cap.position - from * world.radius)
+		ex.place(from * world.radius, away)
+		var bp := (cu * world.radius + away.normalized() * 3.0).normalized()
+		w.position = bp * world.floor_radius(bp * world.radius)
+		w.process_mode = Node.PROCESS_MODE_DISABLED
+		await _wait(0.6)
+		var to := cap.position + cu * 0.15 - screen.cam.global_position
+		var uu := ex.up()
+		ex.heading = (to - uu * to.dot(uu)).normalized()
+		ex.pitch = asin(clampf(to.normalized().dot(uu), -1.0, 1.0))
+		await _wait(0.6)
+		var n0 := Game.cargo.size()
+		var orb0: Variant = screen.orbs.aim
+		await shot("door_%d" % key)
+		var where := "capsule %.1f m, animal %.1f m, cap_aim %.2f, target %s, orb aims at %s, can enter %s" % [ex.position.distance_to(cap.position), ex.position.distance_to(w.position), screen.cap_aim, str(screen.target), "an animal" if is_instance_valid(orb0) else "-", str(screen.can_enter)]
+		await tap(key)
+		await _until("capsule")
+		result("door_first_%s" % ("k" if key == KEY_K else "1"), str(screen.mode) == "capsule" and Game.cargo.size() == n0, "%s -> mode %s" % [where, screen.mode])
+		screen.call("_get_out")
+		await _until("foot")
+	# the same animal beside the capsule: then the orb flies
+	on_foot(u * world.radius, side)
+	w.position = along(u, 5.0, 2.6)
+	w.position = w.position.normalized() * world.floor_radius(w.position.normalized() * world.radius)
+	await _wait(0.4)
+	for q0 in 6:
+		aim_at(w)
+		await _wait(0.1)
+	var n1 := Game.cargo.size()
+	await tap(KEY_K)
+	await _wait(4.0)
+	result("k_catches", Game.cargo.size() > n1 or not is_instance_valid(w), "cargo %d -> %d" % [n1, Game.cargo.size()])
+	if is_instance_valid(w):
+		w.process_mode = Node.PROCESS_MODE_INHERIT
+
+
+## Looks exactly where an orb has to be thrown to hit w
+func aim_at(w: Wildlife) -> void:
+	var ex := screen.explorer
+	var to := screen.orbs._lead(w) - screen.cam.global_position
+	var u := ex.up()
+	ex.heading = (to - u * to.dot(u)).normalized()
+	ex.pitch = asin(clampf(to.normalized().dot(u), -1.0, 1.0))
+
+
+## The tempers: a shy animal runs, a dangerous one warns, charges and hits; the whistle; a scan
+func test_tempers() -> void:
+	var ex := screen.explorer
+	var shy: Wildlife = null
+	var mad: Wildlife = null
+	for a: Wildlife in world.animals:
+		if a.held or not world.terrain.is_dry(a.position.normalized()):
+			continue
+		if a.temper == "shy" and a.plan == "walker" or (a.temper == "shy" and a.loc in ["legs", "radial"]):
+			if shy == null: shy = a
+		if a.temper == "danger" and a.plan == "walker" and mad == null:
+			mad = a
+	if shy:
+		on_foot(along(shy.position.normalized(), 6.0, 1.0), shy.position)
+		await _wait(0.4)
+		var d0 := shy.position.distance_to(ex.position)
+		hold(KEY_W, true)
+		hold(KEY_SHIFT, true)
+		var fled := false
+		for i in 40:
+			await _wait(0.2)
+			if is_instance_valid(shy) and shy.state == "flee":
+				fled = true
+			if fled and i > 15:
+				break
+		hold(KEY_W, false)
+		hold(KEY_SHIFT, false)
+		await shot("temper_shy")
+		result("temper_shy", fled, "%s: %.1f m -> %.1f m, fled %s" % [shy.title, d0, shy.position.distance_to(ex.position), str(fled)])
+	if mad == null or mad.size < 0.6:
+		var id := ""
+		for q: String in world.species_ids:
+			if Nature.DANGER.has(q) and str(Biomes.species(q)["plan"]) == "walker" and str(Nature.DANGER[q][0]) == "charge":
+				id = q
+				break
+		if id != "":
+			mad = Wildlife.new()
+			world.add_child(mad)
+			mad.setup(id, world, world.ground_point(along(world.landing_dir, 14.0, 2.0) * world.radius), 3)
+			world.animals.append(mad)
+	if mad:
+		on_foot(along(mad.position.normalized(), 2.2 + mad.size, 0.5), mad.position)
+		screen.hp = 100.0
+		var seen := {}
+		var t := 0.0
+		while t < 9.0 and is_instance_valid(mad):
+			await _wait(0.1)
+			t += 0.1
+			if not seen.has(mad.mad):
+				seen[mad.mad] = snappedf(t, 0.1)
+				if mad.mad in ["warn", "go"]:
+					await _wait(0.35)
+					await shot("temper_mad_" + mad.mad)
+			if screen.hp < 99.0:
+				break
+		await shot("temper_mad_hit")
+		result("temper_mad", screen.hp < 99.0 and seen.has("warn"), "%s: %s, health %.0f, prey %s mads %d d %.1f state %s rest %s" % [mad.title, str(seen), screen.hp, str(world.prey_ok), world.mad_count, mad.position.distance_to(ex.position), mad.state, str(mad._resting())])
+	await _wait(1.0)
+	# the whistle
+	screen._use_tool_named("whistle")
+	await _wait(5.0)
+	var near := 1e9
+	var who := "-"
+	for w: Wildlife in screen._my_animals():
+		if w.position.distance_to(ex.position) < near:
+			near = w.position.distance_to(ex.position)
+			who = w.title
+	await shot("whistle")
+	result("whistle", near < 9.0, "%s is %.1f m away" % [who, near])
+	# a scan
+	var best: Wildlife = null
+	for a: Wildlife in world.animals:
+		if a.visible and not a.held and (best == null or a.position.distance_to(ex.position) < best.position.distance_to(ex.position)):
+			best = a
+	if best:
+		aim_at(best)
+		await _wait(0.3)
+		aim_at(best)
+		await tap(KEY_2)
+		await _wait(0.7)
+		await shot("scan_0")
+		await _wait(1.6)
+		await shot("scan_1")
+		result("scan", screen.scanner.card != null, best.title)
+
+
+## Rides under and over the stepping islands, and jumps while riding
+func test_isle_ride() -> void:
+	var best: Wildlife = null
+	for a: Wildlife in world.animals:
+		if a.rideable() and not a.flies() and (best == null or a.position.distance_to(world.landing_dir * world.radius) < best.position.distance_to(world.landing_dir * world.radius)):
+			best = a
+	if best == null or world.isles == null or world.isles.list.is_empty():
+		result("isle_ride", false, "no animal or no island")
+		return
+	var u := best.position.normalized()
+	on_foot(along(u, 1.2, 0.0), best.position)
+	await _wait(0.6)
+	screen.call("_mount", best)
+	await _wait(0.5)
+	# jump on the plain
+	var top := 0.0
+	var r0 := best.position.length() - world.walk_radius(best.position)
+	hold(KEY_SPACE, true)
+	var t := 0.0
+	while t < 1.6:
+		await get_tree().process_frame
+		t += get_process_delta_time()
+		if t > 0.1:
+			hold(KEY_SPACE, false)
+		top = maxf(top, best.position.length() - world.walk_radius(best.position) - r0)
+	hold(KEY_SPACE, false)
+	result("ride_jump", top > 0.4, "%s rose %.2f m" % [best.title, top])
+	await shot("isle_ride")
