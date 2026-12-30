@@ -2860,7 +2860,8 @@ func _update_sun(delta: float) -> void:
 	phase = wrapf(phase + TAU * delta / day_length * time_scale, -PI, PI)
 	_sun_from_phase()
 	sun.basis = Basis.looking_at(-sun_dir, Vector3.UP if absf(sun_dir.y) < 0.95 else Vector3.RIGHT)
-	sun_disk.position = sun_dir * 2000.0
+	if space == null:
+		sun_disk.position = sun_dir * 2000.0      # (otherwise SpaceSky places it, at its real distance)
 	var v := viewer if viewer.length() > 1.0 else landing_dir * radius
 	sun_height = v.normalized().dot(sun_dir)
 	var high := clampf((v.length() - radius - 50.0) / 110.0, 0.0, 1.0)     # seen from high above: whole planet

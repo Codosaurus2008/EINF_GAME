@@ -103,13 +103,7 @@ func update_now() -> void:
 		var m := mi.material_override as ShaderMaterial
 		# light comes from the sun (system centre)
 		m.set_shader_parameter("sun_dir", (q * (-SolarSystem.position(n))).normalized())
-	# the sun
-	var sp := q * (-me)
-	var srel := sp - cam
-	var sd := srel.length()
-	var sk := minf(1.0, CAP / sd)
-	world.sun_disk.position = cam + srel * sk
-	world.sun_disk.scale = Vector3.ONE * SolarSystem.SUN_RADIUS * sk
+	_place_sun(q, me, cam)
 	# stars: the sky turns with the planet (system direction of every view direction)
 	sky_mat.set_shader_parameter("rot", q.inverse())
 	# (Dec 24) in daylight the stars go out before the capsule is down in the clouds
@@ -127,6 +121,15 @@ func update_now() -> void:
 	var air := Color(world.biome["sky_top"]).lerp(Color(world.biome["sky_horizon"]), 0.45).srgb_to_linear()
 	sky_mat.set_shader_parameter("air", Vector3(air.r, air.g, air.b) * day)
 	_light_from_sky(up, high)
+
+
+## The sun at its real place and size. (Dec 30: in every picture. SphereWorld also put it at 2000 m, and with
+## the rest in _update_frame the two took turns: it jumped between two sizes)
+func _place_sun(q: Basis, me: Vector3, cam: Vector3) -> void:
+	var srel := q * (-me) - cam
+	var sk := minf(1.0, CAP / srel.length())
+	world.sun_disk.position = cam + srel * sk
+	world.sun_disk.scale = Vector3.ONE * SolarSystem.SUN_RADIUS * sk
 
 
 ## (Dec 26) The light that comes from all sides is no longer one colour: blue from above, bright from the
@@ -182,6 +185,7 @@ func _update_frame(_delta: float) -> void:
 	var v := world.viewer
 	if turn % 5 != 0 and v.length() > 1.0 and v.length() < world.radius + 25.0 and _last_v.distance_to(v) < 3.0:
 		_light_from_sky(v.normalized(), 0.0, false)
+		_place_sun(SolarSystem.frame(world), SolarSystem.position(active), v)
 	else:
 		_last_v = v
 		update_now()
