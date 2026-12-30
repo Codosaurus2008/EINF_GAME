@@ -10,3 +10,16 @@ Thumbs.db
 # IDE files
 .vscode/
 .idea/
+
+# Update packages (what is in them is already in the project)
+versions/*.zip
+versions/animals_md5.txt
+versions/README_dec25.md
+
+# Server for the friends: installed packages and test data
+server/node_modules/
+server/.wrangler/
+server/package-lock.json
+
+# Finished programs
+build/
