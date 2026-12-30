@@ -333,8 +333,7 @@ func user_named(player_name: String) -> Dictionary:
 
 
 func rename_user(id: String, player_name: String) -> void:
-e
-e	var u := user_by_id(id)
+	var u := user_by_id(id)
 	var nm := player_name.strip_edges().substr(0, 20)
 	if u.is_empty() or nm.is_empty():
 		return
