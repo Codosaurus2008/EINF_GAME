@@ -1,0 +1,9 @@
+{
+	// The radio of Sunward: friends, torches and friendly fights. Runs on Cloudflare's free plan.
+	"name": "sunward-radio",
+	"main": "src/index.js",
+	"compatibility_date": "2026-11-01",
+	"workers_dev": true,
+	"durable_objects": { "bindings": [{ "name": "RADIO", "class_name": "Radio" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Radio"] }]
+}

@@ -80,7 +80,28 @@ func _ready() -> void:
 		film.position = Vector2(1280 - 204 - 28, 720 - 38 - 24)
 		film.pressed.connect(func() -> void: Prologue.play(main))
 		add_child(film)
+	_version()
 	_fill()
+
+
+## (Dec 30) Which version this is - and the way to the website if there is a newer one
+func _version() -> void:
+	var l := UI.label("Version %s" % ProjectSettings.get_setting("application/config/version", "?"), 13, Color(UI.SOFT, 0.8))
+	l.position = Vector2(84, 684)
+	add_child(l)
+	if Radio.me == null:
+		return
+	var show_it := func() -> void:
+		var v := Radio.me.update()
+		if v == "" or l.has_meta("told"):
+			return
+		l.set_meta("told", true)
+		var b := UI.primary("Version %s is out: get it" % v, UI.GOLD, Vector2(300, 40), 15)
+		b.position = Vector2(1280 - 204 - 28 - 312, 720 - 40 - 23)
+		b.pressed.connect(func() -> void: OS.shell_open(Radio.SITE))
+		add_child(b)
+	Radio.me.updated.connect(show_it)
+	show_it.call()
 
 
 func _fill() -> void:

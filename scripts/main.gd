@@ -11,6 +11,7 @@ var top_map_b: Button
 var top_army_b: Button
 var top_lab_b: Button = null           # (Dec 21) the fusion lab, with the animals waiting
 var top_orders_b: Button = null
+var top_friends_b: Button = null
 var top_step: Label = null             # (Dec 21) the next step, under the top bar
 var top_breed_badge: Control = null
 var ready_notice: Control = null      # "Breeding complete!" message (until acknowledged)
@@ -34,6 +35,9 @@ func _ready() -> void:
 		at.start.call_deferred()
 		return
 	Game.hatched.connect(_on_hatched)
+	var ra := Radio.new()
+	add_child(ra)
+	ra.news.connect(_radio_news)
 	# (Dec 25) the first start after an update: the graphics are prepared once, on a page of their own
 	if Commission.wanted():
 		var co := Commission.new()
@@ -225,7 +229,7 @@ func _overlay_open() -> bool:
 			return true
 	if screen != null and is_instance_valid(screen):
 		for c in screen.get_children():
-			if c is GenmodLab or c is FieldGuide:
+			if c is GenmodLab or c is FieldGuide or c is FriendsScreen:
 				return true
 	return false
 
@@ -442,6 +446,10 @@ func make_top_bar(parent: Control, current: String) -> void:
 	ord_b.pressed.connect(open_orders)
 	bar.add_child(ord_b)
 	top_orders_b = ord_b
+	var fr_b := _tab("Friends", false, "Torches, friendly fights and messages")
+	fr_b.pressed.connect(show_friends)
+	bar.add_child(fr_b)
+	top_friends_b = fr_b
 	var sym_b := _tab("Elements", false, "What the symbols of the elements mean")
 	sym_b.pressed.connect(show_legend)
 	bar.add_child(sym_b)
@@ -745,6 +753,10 @@ func _update_top() -> void:
 		var ot := "Orders  %d" % ow if ow > 0 else "Orders"
 		if top_orders_b.text != ot:
 			top_orders_b.text = ot
+		var fw := (Radio.st()["asks"] as Array).size()
+		var ft := "Friends  %d" % fw if fw > 0 else "Friends"
+		if is_instance_valid(top_friends_b) and top_friends_b.text != ft:
+			top_friends_b.text = ft
 	if is_instance_valid(top_step) and int(t * 2.0) != int((t - get_process_delta_time()) * 2.0):
 		top_step.text = Game.next_step("")
 
@@ -853,24 +865,43 @@ func open_lab() -> void:
 func _order_news() -> void:
 	for q: Array in Orders.news():
 		Snd.ui("order_done", 0.8)
-		var tag := PanelContainer.new()
-		UI.paper(tag, func() -> Array: return [0, UI.INK_RED], 10.0)
-		var vb := VBoxContainer.new()
-		vb.add_theme_constant_override("separation", -2)
-		tag.add_child(vb)
-		vb.add_child(UI.label("Done  ·  %d shards on the board%s" % [int(q[1]), " (J)" if screen is ExploreScreen else ""], 14, UI.INK_RED))
-		vb.add_child(UI.wrap_label(str(q[0]), 14, UI.INK, 280))
-		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(tag)
-		tag.position = Vector2(1300, 150 + _slips * 70.0)
-		_slips += 1
-		var tw := tag.create_tween()
-		tw.tween_property(tag, "position:x", 960.0, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_interval(4.0)
-		tw.tween_property(tag, "position:x", 1300.0, 0.4).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_CUBIC)
-		tw.tween_callback(func() -> void:
-			_slips = maxi(0, _slips - 1)
-			tag.queue_free())
+		_slip("Done  ·  %d shards on the board%s" % [int(q[1]), " (J)" if screen is ExploreScreen else ""], str(q[0]), true)
+
+
+## News from your friends: a slip of paper - or a line on their page if that is open (there a slip would lie on the buttons)
+func _radio_news(title: String, text: String) -> void:
+	if screen != null and is_instance_valid(screen):
+		for c in screen.get_children():
+			if c is FriendsScreen:
+				(c as FriendsScreen).told(title, text)
+				return
+	_slip(title, text)
+
+
+## A slip of paper at the top right: orders that are done, news from your friends
+func _slip(title: String, text: String, quiet := false) -> void:
+	if not quiet:
+		Snd.ui("order_done", 0.6, 1.2)
+	var tag := PanelContainer.new()
+	UI.paper(tag, func() -> Array: return [0, UI.INK_RED], 10.0)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", -2)
+	tag.add_child(vb)
+	vb.add_child(UI.label(title, 14, UI.INK_RED))
+	vb.add_child(UI.wrap_label(text, 14, UI.INK, 280))
+	tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(tag)
+	tag.position = Vector2(1300, 150 + _slips * 70.0)
+	_slips += 1
+	# (long news are wider: everything stays on the screen)
+	var x := minf(960.0, 1264.0 - tag.get_combined_minimum_size().x)
+	var tw := tag.create_tween()
+	tw.tween_property(tag, "position:x", x, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_interval(4.0)
+	tw.tween_property(tag, "position:x", 1300.0, 0.4).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_CUBIC)
+	tw.tween_callback(func() -> void:
+		_slips = maxi(0, _slips - 1)
+		tag.queue_free())
 var _slips := 0
 
 
@@ -879,6 +910,58 @@ func open_orders() -> void:
 	if screen != null:
 		Snd.ui("paper", 0.7)
 		OrdersBoard.open(screen, str(Game.planet(mini(Game.conquered, Game.SUN - 1))["id"]))
+
+
+## (Dec 30) The friends' page lies over the galaxy map
+func show_friends() -> void:
+	if screen is MapScreen or screen is BreedScreen:
+		Snd.ui("paper", 0.7)
+		FriendsScreen.open(screen, self)
+		return
+	_doors(func() -> void:
+		_map_now()
+		FriendsScreen.open(screen, self))
+
+
+## Against the team of a friend: it is fetched first. failed(text) if that does not work
+func show_duel(code: String, failed: Callable = Callable()) -> void:
+	Radio.me.ask("get_army", {"code": code}, func(d: Dictionary) -> void:
+		var army: Array = []
+		var taken := {}
+		if not d.has("error") and typeof(d.get("army")) == TYPE_ARRAY:
+			for v: Variant in (d["army"] as Array).slice(0, Radio.TEAM):
+				var u := Radio.unit_in(v, -2000 - army.size())
+				var c: Variant = v.get("cell") if typeof(v) == TYPE_DICTIONARY else null
+				if u.is_empty() or typeof(c) != TYPE_ARRAY or c.size() != 2:
+					continue
+				# (their half of the board, seen from the other side)
+				var cell := Vector2i(Game.BOARD_COLS - 1 - clampi(Radio._int(c[0]), 0, Game.BOARD_COLS - 1),
+					clampi(Game.BOARD_ROWS - 1 - Radio._int(c[1]), 0, Game.BOARD_ROWS / 2 - 1))
+				if not taken.has(cell):
+					taken[cell] = true
+					army.append([u, cell])
+		if army.is_empty():
+			if failed.is_valid():
+				failed.call(str(d.get("text", "This team could not be read.")))
+			return
+		var nm := Radio._word(d.get("name", "?"), 16)
+		var deep := mini(mini(Game.conquered, clampi(Radio._int(d.get("freed", 0)), 0, Game.SUN)), Game.SUN - 1)
+		var where := absi(hash(Time.get_date_string_from_system(true) + code)) % (deep + 1)
+		_friendly({"mode": "fight", "code": code, "name": nm, "army": army}, where))
+
+
+## Choose the team that stands ready for your friends
+func show_station() -> void:
+	_friendly({"mode": "station"}, mini(Game.conquered, Game.SUN - 1))
+
+
+func _friendly(what: Dictionary, where: int) -> void:
+	_doors(func() -> void:
+		var s := BattleScreen.new()
+		s.main = self
+		s.planet_n = where
+		s.duel = what
+		_set_screen(s))
 
 
 ## Window that explains every strength symbol, sorted by planet

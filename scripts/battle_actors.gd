@@ -268,7 +268,7 @@ func _build(key: String, u: Dictionary) -> void:
 			if mi.mesh != null and mi.get_aabb().size.length() * s < 0.45:
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			mi.lod_bias = 0.5
-	Chimera.outline(model, Color("#e0452e") if u.get("umbra", false) else Color("#efe6c8"))
+	Chimera.outline(model, Color("#e0452e") if u.get("umbra", false) or int(u.get("id", 0)) <= -2000 else Color("#efe6c8"))
 	root.visible = false
 	model.process_mode = Node.PROCESS_MODE_DISABLED
 	actors[key] = {"root": root, "model": model, "ring": ring, "yaw": PI * 0.5, "seen": -1, "last": clock,

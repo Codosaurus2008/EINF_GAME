@@ -10,6 +10,8 @@ So you fly: free one planet after the other, all the way in to the Sun.
 Made in Godot 4.7 (Compatibility renderer), everything in GDScript. The look: a space programme of the
 eighties, thirty years in service - enamel, bakelite, chipped paint, orange, red and grey.
 
+**Website and download for Windows: <https://codosaurus2008.github.io/EINF_GAME/>**
+
 A new player first sees the **prologue** (37 seconds, *Space* skips it; the first page has a button for it).
 
 ## Start
@@ -28,6 +30,10 @@ a board of lamps for a moment: your graphics driver prepares the new surfaces, o
    three orders a day, wanted animals on every planet, a long programme.
 7. **Hybreed** - two creatures from level 4 on become a hybrid with the elements of both (up to 4).
 8. On to the next planet, one step closer to the Sun.
+
+**Friends** (top bar): choose a call sign, swap codes, light a torch on each other's ships (each makes fusions and
+hybrids 3 % more likely for a day, up to five), fight the team a friend has left behind (both sides are made equally
+strong), send one of six messages. Only this page needs the internet; planets, animals and films are in the game.
 
 **The harder an animal is to find and to catch, the better it fuses** (25% to 92%). Strong ones crack the
 glass: it takes two or three orbs in a row. A dangerous animal knocks you out with three hits; you heal
@@ -110,6 +116,9 @@ F12 screenshot.
 | `scripts/battle_*.gd` | the battle: rules (`sim`), board, figures, effects, screen |
 | `scripts/breed_screen.gd`, `genmod_lab.gd` | hybreeding, fusion lab |
 | `scripts/orders.gd`, `orders_board.gd` | orders, ration card, wanted animals, programme |
+| `scripts/online/radio.gd`, `friends_screen.gd` | friends: what goes to the server and comes back, the page for it |
+| `server/` | the small server for friends (Cloudflare); **`server/README.md` says how to put everything online** |
+| `site/`, `export/`, `.github/workflows/publish.yml` | the website, what is added to the download, and what builds and publishes both |
 | `scripts/snd.gd`, `audio/` | music and sounds |
 | `scripts/shutter.gd` | the steel doors between two pages |
 | `scripts/retro.gd`, `ui.gd`, `icons.gd` | the look of panels, buttons and symbols |

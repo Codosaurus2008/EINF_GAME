@@ -17,6 +17,12 @@ const SIDE_W := 132.0                 # width of the coins / seats / lock column
 
 var main
 var planet_n := 1
+## (Dec 30) a friendly fight: {} = against the Umbra as always; {"mode": "fight", "code", "name", "army": [[creature, cell] ...]}
+## against the team of a friend, {"mode": "station"} = choose the team you leave behind for your friends.
+## One combat, no coins: any five of your creatures against theirs, and the weaker team is lifted until both are
+## equally strong - so what decides is who stands where, not who has played longer
+var duel := {}
+var page := 0
 var stars: Array
 var t := 0.0
 
@@ -100,6 +106,9 @@ func _ready() -> void:
 	top_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_layer.draw.connect(_draw_top)
 	add_child(top_layer)
+	if _friendly():
+		places = Radio.TEAM
+		_last_team()
 	_roll_shop()
 	_new_wave()
 	_refresh()
@@ -120,10 +129,10 @@ func _build_panel() -> void:
 	var trow := HBoxContainer.new()
 	trow.add_theme_constant_override("separation", 8)
 	left.add_child(trow)
-	var tl := UI.label("Battle for %s" % pl["name"], 18, Color(pl["accent"]).lerp(UI.TEXT, 0.4))
+	var tl := UI.label("Battle for %s" % pl["name"] if not _friendly() else ("Friendly fight" if duel["mode"] == "fight" else "Your team for friends"), 18, Color(pl["accent"]).lerp(UI.TEXT, 0.4))
 	tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	trow.add_child(tl)
-	trow.add_child(UI.info_button("How a battle works", "A battle is several combats (rounds). Win %d combats before your %d lives are gone and %s is free.\n\n1. Prepare (%d s): buy creatures in the shop, drag them onto your (left, blue) half of the board. The bench in front holds extra creatures - they do not fight.\n2. Fight: the creatures walk and fight on their own. \"Fight now!\" starts early, \"Speed\" makes it faster.\n3. A won combat gives battle coins (more after every win). A lost one costs a life.\n\nMenu: symbols, give up." % [Game.WIN_ROUNDS, Game.LIVES, pl["name"], int(Game.PREP_TIME)], Color(pl["accent"]).lerp(UI.GOLD, 0.5)))
+	trow.add_child(UI.info_button("A friendly fight", FRIENDLY_INFO, UI.GOLD) if _friendly() else UI.info_button("How a battle works", "A battle is several combats (rounds). Win %d combats before your %d lives are gone and %s is free.\n\n1. Prepare (%d s): buy creatures in the shop, drag them onto your (left, blue) half of the board. The bench in front holds extra creatures - they do not fight.\n2. Fight: the creatures walk and fight on their own. \"Fight now!\" starts early, \"Speed\" makes it faster.\n3. A won combat gives battle coins (more after every win). A lost one costs a life.\n\nMenu: symbols, give up." % [Game.WIN_ROUNDS, Game.LIVES, pl["name"], int(Game.PREP_TIME)], Color(pl["accent"]).lerp(UI.GOLD, 0.5)))
 	round_l = UI.wrap_label("", 13, UI.TEXT, 280)
 	left.add_child(round_l)
 	timer_l = UI.label("", 20, UI.CYAN)
@@ -131,12 +140,13 @@ func _build_panel() -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 6)
 	left.add_child(row)
-	fight_b = UI.button("Fight now!", UI.GOLD, Vector2(130, 38), 16)
+	fight_b = UI.button("Fight now!" if not _stationing() else "Leave them here", UI.GOLD, Vector2(130 if not _stationing() else 206, 38), 16)
 	fight_b.pressed.connect(_start_fight)
 	row.add_child(fight_b)
 	speed_b = UI.button("Speed 1x", UI.CYAN, Vector2(70, 38), 13)
 	speed_b.pressed.connect(_toggle_speed)
 	row.add_child(speed_b)
+	speed_b.visible = not _stationing()
 	var menu_b := UI.button("Menu", UI.GREY.lightened(0.4), Vector2(70, 38), 13)
 	menu_b.pressed.connect(_toggle_menu)
 	row.add_child(menu_b)
@@ -154,8 +164,8 @@ func _build_panel() -> void:
 	var sym := UI.button("Symbols", UI.ORANGE, Vector2(260, 36), 14)
 	sym.pressed.connect(func(): main.show_legend())
 	mv.add_child(sym)
-	var quit := UI.button("Give up", UI.RED.lerp(UI.GREY, 0.4), Vector2(260, 36), 14)
-	quit.pressed.connect(func(): main.show_map())
+	var quit := UI.button("Give up" if not _friendly() else "Back to your friends", UI.RED.lerp(UI.GREY, 0.4), Vector2(260, 36), 14)
+	quit.pressed.connect(func(): main.show_map() if not _friendly() else main.show_friends())
 	mv.add_child(quit)
 	# messages (round won / lost ...): top centre
 	# (Dec 22) at the very top, between the panels: lower down it lay on the army names
@@ -177,6 +187,7 @@ func _build_panel() -> void:
 	var rp := UI.panel(UI.RED.lightened(0.2))
 	rp.custom_minimum_size = Vector2(250, 0)
 	add_child(rp)
+	rp.visible = not _stationing()
 	UI.pin_top_right(rp, 12.0, 62.0)        # (Dec 23: under the buttons - it grows when you point at a creature)
 	var right := VBoxContainer.new()
 	right.add_theme_constant_override("separation", 3)
@@ -187,7 +198,7 @@ func _build_panel() -> void:
 	wave_l = UI.label("", 15, UI.RED.lightened(0.3))
 	wave_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wrow.add_child(wave_l)
-	wrow.add_child(UI.info_button("The Umbra wave", "The enemies of this combat stand on the right half of the board: how many there are and their level.\n\nPoint at any creature (yours or theirs) to see it in this panel: name, level, health (HP), attack (ATK), range and its strengths.\n\nRight-click a creature for a window that explains each of its strengths.", UI.RED.lightened(0.2)))
+	wrow.add_child(UI.info_button("A friend's team", FRIENDLY_INFO, UI.RED) if _friendly() else UI.info_button("The Umbra wave", "The enemies of this combat stand on the right half of the board: how many there are and their level.\n\nPoint at any creature (yours or theirs) to see it in this panel: name, level, health (HP), attack (ATK), range and its strengths.\n\nRight-click a creature for a window that explains each of its strengths.", UI.RED.lightened(0.2)))
 	detail = VBoxContainer.new()
 	detail.add_theme_constant_override("separation", 2)
 	right.add_child(detail)
@@ -289,8 +300,8 @@ func _show_detail(u) -> void:
 	if u == null:
 		return
 	var st := Game.unit_stats(u)
-	var who := "Umbra" if u["id"] < 0 and not u.get("merc", false) else ("volunteer" if u.get("merc", false) else "yours")
-	var nm := UI.label("%s  ·  %s" % [u["name"], who], 14, UI.RED.lightened(0.3) if who == "Umbra" else UI.TEXT)
+	var who := str(duel.get("name", "")) if _friendly() and int(u["id"]) < 0 else "Umbra" if u["id"] < 0 and not u.get("merc", false) else ("volunteer" if u.get("merc", false) else "yours")
+	var nm := UI.label("%s  ·  %s" % [u["name"], who], 14, UI.RED.lightened(0.3) if int(u["id"]) < 0 and not u.get("merc", false) else UI.TEXT)
 	nm.clip_text = true
 	nm.custom_minimum_size = Vector2(230, 0)
 	detail.add_child(nm)
@@ -363,6 +374,7 @@ func _build_shop() -> void:
 	var crow := HBoxContainer.new()
 	crow.add_theme_constant_override("separation", 4)
 	side.add_child(crow)
+	crow.visible = not _friendly()
 	crow.add_child(UI.icon("coin", 18.0))
 	coins_l = UI.label("", 16, UI.GOLD)
 	coins_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -377,10 +389,11 @@ func _build_shop() -> void:
 	side.add_child(row)
 	place_b = UI.button("Seat", UI.GREEN, Vector2(SIDE_W - 40, 30), 12)
 	place_b.clip_text = true
-	place_b.pressed.connect(_buy_place)
+	place_b.pressed.connect(func() -> void: _buy_place() if not _friendly() else _next_page())
 	row.add_child(place_b)
 	lock_b = UI.icon_button("unlock", "Lock the shop: keep these creatures for the next round", UI.CYAN, Vector2(36, 30))
 	lock_b.pressed.connect(_toggle_lock)
+	lock_b.visible = not _friendly()
 	row.add_child(lock_b)
 
 ## Keeps the shop centred along the bottom edge (shrinks it back to its contents first)
@@ -400,6 +413,9 @@ func _toggle_lock() -> void:
 
 ## Your own creatures you have not bought yet, plus volunteers from freed planets
 func _roll_shop() -> void:
+	if _friendly():
+		_own_cards()
+		return
 	var pool: Array = []
 	for u in Game.units:
 		if not _is_owned(u):
@@ -459,7 +475,7 @@ func _build_cards() -> void:
 		var els: Array = u["species"]
 		var ca := Color(Game.PLANETS[Game.planet_index(str(els[0]))]["accent"])
 		var cb := Color(Game.PLANETS[Game.planet_index(str(els[els.size() - 1]))]["accent"])
-		var price := Game.unit_price(u)
+		var price := _price(u)
 		var can := phase == "prep" and coins >= price and _has_space()
 		body.draw.connect(func():
 			var cc := Vector2(48, 50)
@@ -495,7 +511,7 @@ func _build_cards() -> void:
 		strip.mouse_filter = Control.MOUSE_FILTER_PASS
 		info.add_child(strip)
 		strip.add_child(UI.strength_row(u["strengths"], 19.0))
-		var b := UI.button("Buy   %d" % price, UI.GOLD, Vector2(text_w, 28), 14)
+		var b := UI.button("Buy   %d" % price if not _friendly() else "Take", UI.GOLD, Vector2(text_w, 28), 14)
 		b.position = Vector2(96, CARD_SIZE.y - 35.0)
 		b.size = Vector2(text_w, 28)
 		b.disabled = not can
@@ -512,7 +528,7 @@ func _buy(i: int) -> void:
 	var u: Variant = shop[i]
 	if u == null or phase != "prep":
 		return
-	var price := Game.unit_price(u)
+	var price := _price(u)
 	if coins < price or not _has_space():
 		return
 	coins -= price
@@ -527,10 +543,12 @@ func _buy(i: int) -> void:
 
 
 func _sell(u: Dictionary) -> void:
-	coins += Game.unit_price(u)
+	coins += _price(u)
 	Snd.ui("sell", 0.7)
 	_remove_from_slots(u)
 	owned = owned.filter(func(o): return o["id"] != u["id"])
+	if _friendly():
+		_own_cards()
 	_refresh()
 
 
@@ -663,6 +681,9 @@ func _radius(u: Dictionary) -> float:
 
 # ================================================================== rounds
 func _new_wave() -> void:
+	if _friendly():
+		_friend_wave()
+		return
 	wave = Game.enemy_wave(planet_n, wins + 1)
 	field = BattleField.roll(planet_n, field_rng)
 	CrewBank.wish(wave.map(func(w: Array) -> Dictionary: return w[0]))
@@ -676,11 +697,20 @@ func _start_fight() -> void:
 	if phase != "prep":
 		return
 	_drop_drag()
+	if _friendly() and board.is_empty():
+		_banner("Take a creature first", Retro.RED)
+		return
+	if _stationing():
+		_station()
+		return
 	phase = "fight"
 	Snd.ui("round_go", 0.7)
 	var mine := []
 	for id in board:
 		mine.append([_unit_by_id(id), board[id]])
+	if _friendly():
+		_keep_team()
+		_even(mine)
 	sim = BattleSim.new()
 	sim.setup(mine, wave, field)
 	fx.clear()
@@ -689,6 +719,9 @@ func _start_fight() -> void:
 
 
 func _end_fight() -> void:
+	if _friendly():
+		_finish_duel()
+		return
 	var text := ""
 	if sim.winner == 0:
 		var reward := Game.win_reward(wins)
@@ -980,6 +1013,9 @@ func _add_reward_row(r: Dictionary) -> void:
 
 
 func _refresh() -> void:
+	if _friendly():
+		_refresh_friendly()
+		return
 	var hearts := ""
 	for i in Game.LIVES:
 		hearts += "♥ " if i < Game.LIVES - losses else "♡ "
@@ -1008,6 +1044,8 @@ func _refresh() -> void:
 func _process(delta: float) -> void:
 	t += delta
 	match phase:
+		"prep" when _friendly():
+			timer_l.text = "Take your time"
 		"prep":
 			timer -= delta
 			timer_l.text = "Prepare: %d s" % int(ceil(maxf(timer, 0.0)))
@@ -1166,7 +1204,7 @@ func _draw_layer() -> void:
 	var font := UI.font()
 	var ec := _cell_px(Vector2i(0, 1))
 	if banner_l.text == "":
-		_text(font, ec + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, 1)))), "the Umbra", 200, 14, Color(UI.RED).lightened(0.3))
+		_text(font, ec + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, 1)))), "the Umbra" if not _friendly() else ("" if _stationing() else str(duel["name"]) + "'s team"), 200, 14, Color(UI.RED).lightened(0.3))
 	var mc := _cell_px(Vector2i(0, Game.BOARD_ROWS - 2))
 	if banner_l.text == "":
 		_text(font, mc + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, Game.BOARD_ROWS - 2)))), "your crew", 200, 14, Color(UI.CYAN).lightened(0.3))
@@ -1179,8 +1217,11 @@ func _draw_layer() -> void:
 	_light_cell(drag_cell)
 	# bench label
 	var b0 := _bench_px(0)
-	_text(font, b0 + Vector2(-210, -8), "BENCH", 150, 15, UI.SOFT, HORIZONTAL_ALIGNMENT_RIGHT)
-	_text(font, b0 + Vector2(-210, 10), "does not fight", 150, 11, Color(UI.SOFT, 0.8), HORIZONTAL_ALIGNMENT_RIGHT)
+	if _friendly():
+		pass
+	else:
+		_text(font, b0 + Vector2(-210, -8), "BENCH", 150, 15, UI.SOFT, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(font, b0 + Vector2(-210, 10), "does not fight", 150, 11, Color(UI.SOFT, 0.8), HORIZONTAL_ALIGNMENT_RIGHT)
 
 	if phase == "prep" or sim == null:
 		_draw_prep()
@@ -1203,8 +1244,9 @@ func _draw_top() -> void:
 		var sz := _sell_zone()
 		top_layer.draw_rect(sz, Color(UI.RED, 0.22))
 		top_layer.draw_rect(sz, Color(UI.RED, 0.9), false, 2.0)
-		top_layer.draw_string_outline(font, m + Vector2(-100, -44), "Sell: +%d coins" % Game.unit_price(drag_u), HORIZONTAL_ALIGNMENT_CENTER, 200, UI.fs(15), 5, Color.BLACK)
-		top_layer.draw_string(font, m + Vector2(-100, -44), "Sell: +%d coins" % Game.unit_price(drag_u), HORIZONTAL_ALIGNMENT_CENTER, 200, UI.fs(15), UI.GOLD)
+		var what := "Sell: +%d coins" % Game.unit_price(drag_u) if not _friendly() else "Back to the crew"
+		top_layer.draw_string_outline(font, m + Vector2(-100, -44), what, HORIZONTAL_ALIGNMENT_CENTER, 200, UI.fs(15), 5, Color.BLACK)
+		top_layer.draw_string(font, m + Vector2(-100, -44), what, HORIZONTAL_ALIGNMENT_CENTER, 200, UI.fs(15), UI.GOLD)
 	Art.draw_unit(top_layer, drag_u, m, _radius(drag_u), 0, t, 1.0)
 
 
@@ -2147,7 +2189,197 @@ func _field_look() -> void:
 
 ## The "? Guide" button (right, under the shop panel): how a battle works - hidden until asked
 func _first_guides() -> void:
+	if _friendly():
+		UI.guide_button(self, "A friendly fight", FRIENDLY_INFO, UI.GOLD, Vector2(1280 - 12 - 132 - 8 - 92, 13), Vector2(920, 150), 340.0)
+		return
 	var txt := "Drag creatures from the shop (bottom) onto your half of the board, then press Fight now! - or wait for the timer. Win %d combats before %d lives are gone.\n\n·  Two creatures of one element on the board give a team bonus (left).\n·  The weather and the time of day make some elements stronger (left, Battlefield).\n·  Right-click any creature to read its strengths." % [Game.WIN_ROUNDS, Game.LIVES]
 	if planet_n == Game.SUN:
 		txt += "\n\nThe Sun: the ground burns - creatures without the Sun or Solara element lose health all the time. In the last combat the Umbra Overlord fights itself: at 2/3 of its health it raises a shield and throws solar flares, at 1/3 it rages."
 	UI.guide_button(self, "How a battle works", txt, UI.GOLD, Vector2(1280 - 12 - 132 - 8 - 92, 13), Vector2(920, 150), 340.0)
+
+
+# ================================================================== friendly fights (Dec 30)
+const FRIENDLY_INFO := "One combat against the team a friend has left behind - they do not have to be there.\n\nTake up to five of your creatures (below) and drag them where they shall stand. Drop one on the cards to put it back.\n\nThe weaker team is lifted until both are equally strong. So it does not matter who has played longer: team bonuses, the weather and the right places decide.\n\nThe first fight against a friend every day makes your friendship grow, and the first win of the day pays shards."
+
+
+func _friendly() -> bool:
+	return not duel.is_empty()
+
+
+func _stationing() -> bool:
+	return str(duel.get("mode", "")) == "station"
+
+
+func _price(u: Dictionary) -> int:
+	return 0 if _friendly() else Game.unit_price(u)
+
+
+## The cards: all of your creatures that are not on the board, five at a time, the strongest first
+func _own_cards() -> void:
+	var pool: Array = Game.units.filter(func(u: Dictionary) -> bool: return not _is_owned(u))
+	pool.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return Game.unit_value(x) > Game.unit_value(y))
+	var pages := maxi(1, ceili(pool.size() / float(Game.SHOP_SIZE)))
+	page = posmod(page, pages)
+	shop = pool.slice(page * Game.SHOP_SIZE, (page + 1) * Game.SHOP_SIZE)
+	place_b.disabled = pages < 2
+	_build_cards()
+
+
+func _next_page() -> void:
+	page += 1
+	_own_cards()
+
+
+## The team you had last time stands there already (or your strongest creatures)
+func _last_team() -> void:
+	var had := false
+	var l: Variant = Radio.st().get("team", [])
+	if typeof(l) == TYPE_ARRAY:
+		for q: Variant in l:
+			if typeof(q) != TYPE_ARRAY or q.size() != 3 or board.size() >= places:
+				continue
+			var u: Variant = null
+			for o: Dictionary in Game.units:
+				if int(o["id"]) == int(q[0]):
+					u = o
+			var c := Vector2i(clampi(int(q[1]), 0, Game.BOARD_COLS - 1), clampi(int(q[2]), Game.BOARD_ROWS / 2, Game.BOARD_ROWS - 1))
+			if u != null and not _is_owned(u) and not _cell_taken(c):
+				owned.append(u)
+				board[u["id"]] = c
+				had = true
+	if had:
+		return
+	var pool: Array = Game.units.duplicate()
+	pool.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return Game.unit_value(x) > Game.unit_value(y))
+	for u2: Dictionary in pool.slice(0, places):
+		owned.append(u2)
+		board[u2["id"]] = _free_cell_for(u2)
+
+
+func _keep_team() -> void:
+	var l: Array = []
+	for id: int in board:
+		l.append([id, board[id].x, board[id].y])
+	Radio.st()["team"] = l
+	Game.save_game()
+
+
+## The friend's team on the other half of the board; the weather is the same for both of you all day
+func _friend_wave() -> void:
+	wave = duel.get("army", [])
+	var a := str(Game.online.get("code", ""))
+	var b := str(duel.get("code", ""))
+	field_rng.seed = hash(Time.get_date_string_from_system(true) + (a + b if a < b else b + a))
+	field = BattleField.roll(planet_n, field_rng)
+	CrewBank.wish(wave.map(func(w: Array) -> Dictionary: return w[0]))
+	_field_look()
+
+
+## Lifts the weaker team until both are worth the same. (Copies: your own creatures stay as they are)
+func _even(mine: Array) -> void:
+	for l: Array in [mine, wave]:
+		for w: Array in l:
+			w[0] = (w[0] as Dictionary).duplicate()
+			w[0].erase("boost")
+	var va := 0.0
+	var vb := 0.0
+	for w2: Array in mine:
+		va += Game.unit_value(w2[0])
+	for w3: Array in wave:
+		vb += Game.unit_value(w3[0])
+	if va <= 0.0 or vb <= 0.0:
+		return
+	var weak: Array = mine if va < vb else wave
+	for w4: Array in weak:
+		w4[0]["boost"] = clampf(maxf(va, vb) / minf(va, vb), 1.0, 40.0)
+
+
+func _refresh_friendly() -> void:
+	round_l.text = "Your friends fight against this team while you are away" if _stationing() else "You against %s  ·  the weaker team is lifted: an even fight" % duel["name"]
+	places_l.text = "Team %d / %d" % [_board_count(), places]
+	place_b.text = "More  ›"
+	fight_b.disabled = phase != "prep"
+	if phase != "over" and not _stationing():
+		var lv := 0
+		for w: Array in wave:
+			lv = maxi(lv, Game.level(w[0]))
+		wave_l.text = "%s  ·  %d creature%s, up to Lv %d" % [duel["name"], wave.size(), "" if wave.size() == 1 else "s", lv]
+	else:
+		wave_l.text = ""
+	_own_cards()
+	_update_side()
+
+
+## "Leave them here": the team goes to the server
+func _station() -> void:
+	_keep_team()
+	fight_b.disabled = true
+	_banner("Sending your team...", Retro.STEEL)
+	var l: Array = []
+	for id: int in board:
+		l.append([_unit_by_id(id), board[id]])
+	Radio.me.leave_team(l, func(d: Dictionary) -> void:
+		if not is_inside_tree():
+			return
+		fight_b.disabled = false
+		if d.has("error"):
+			_banner(str(d["text"]), Retro.RED)
+			return
+		Snd.ui("stamp")
+		_banner("Your team is ready for your friends", SIGN_GREEN)
+		get_tree().create_timer(1.4).timeout.connect(func() -> void:
+			if is_inside_tree() and main.screen == self:
+				main.show_friends()))
+
+
+func _finish_duel() -> void:
+	phase = "over"
+	_close_info()
+	_show_detail(null)
+	var won := sim.winner == 0
+	Snd.music("orbit", 3.0)
+	Snd.sting("victory" if won else "defeat")
+	_refresh()
+	shop_panel.visible = false
+	(side_box.get_parent() as Control).visible = false
+	(detail.get_parent().get_parent() as Control).visible = false
+	var p := UI.panel(UI.GOLD if won else UI.RED)
+	p.custom_minimum_size = Vector2(560, 0)
+	p.position = Vector2(360, 230)
+	p.modulate.a = 0.0
+	add_child(p)
+	p.create_tween().tween_property(p, "modulate:a", 1.0, 0.5).set_delay(0.6)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	p.add_child(vb)
+	var h := UI.label("You won!" if won else "%s's team held its ground" % duel["name"], 34, UI.GOLD if won else UI.TEXT)
+	vb.add_child(h)
+	vb.add_child(UI.caption("ПОБЕДА  ·  ТОВАРИЩЕСКИЙ БОЙ" if won else "ТОВАРИЩЕСКИЙ БОЙ", UI.SOFT))
+	var say := UI.wrap_label("Calling %s..." % duel["name"], 17, UI.TEXT, 526)
+	vb.add_child(say)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	vb.add_child(row)
+	var again := UI.primary("Fight again", UI.GOLD, Vector2(168, 48), 17)
+	again.pressed.connect(func() -> void: main.show_duel(str(duel["code"])))
+	row.add_child(again)
+	var fr := UI.button("Friends", UI.CYAN, Vector2(168, 48), 17)
+	fr.pressed.connect(func() -> void: main.show_friends())
+	row.add_child(fr)
+	var mp := UI.button("Galaxy map", UI.CYAN, Vector2(168, 48), 17)
+	mp.pressed.connect(func() -> void: main.show_map())
+	row.add_child(mp)
+	Radio.me.fought(str(duel["code"]), won, func(pay: int, first: bool, d: Dictionary) -> void:
+		if not is_instance_valid(say):
+			return
+		if d.has("error"):
+			say.text = "The radio is silent: this fight was just for fun."
+			return
+		var l: Array = []
+		if first:
+			l.append("Your friendship has grown (first fight today).")
+		if pay > 0:
+			l.append("+%d shards for the first win today." % pay)
+		say.text = "  ".join(l) if not l.is_empty() else ("%s will hear about it." % duel["name"] if won else "Try other places or another team.")
+		if pay > 0:
+			Snd.ui("shard"))

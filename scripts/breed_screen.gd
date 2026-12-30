@@ -284,6 +284,8 @@ func _update_lab() -> void:
 		var child_el := Game.child_elements(a, b)
 		var chance := Game.hybrid_chance(a, b)
 		lab_box.add_child(UI.label("Chance of a new hybrid: %d%%" % int(round(chance * 100)), 18, UI.GREEN if chance >= 0.6 else UI.GOLD))
+		if Radio.bonus() > 0.0:
+			lab_box.add_child(UI.label(Radio.bonus_text(), 13, UI.ORANGE))
 		var short := minf(Game.egg_hours(a["species"]), Game.egg_hours(b["species"]))
 		lab_box.add_child(UI.label("%d elements: %s in the egg  ·  a copy of a parent: %s" % [child_el.size(), Game.time_text(Game.egg_hours(child_el) * 3600.0), Game.time_text(short * 3600.0)], 14, UI.TEXT))
 		lab_box.add_child(UI.strength_row(Game.strengths_of(child_el), 38.0))

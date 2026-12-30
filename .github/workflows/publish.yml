@@ -1,0 +1,198 @@
+# Puts Sunward online. Runs by itself when the version in project.godot, the website or the server has been changed
+# and pushed - or by hand: Actions > Publish Sunward > Run workflow.
+#
+#   server   the small radio station for friends (only if the two Cloudflare secrets are set)
+#   build    the game as a Windows program - only for a version that has no release yet
+#   try      starts that program once on a real Windows computer
+#   release  offers it for download
+#   site     the website, with the address of the server and the newest version in online.json
+name: Publish Sunward
+
+on:
+  push:
+    branches: [main]
+    paths: [project.godot, "site/**", "server/**", ".github/workflows/publish.yml"]
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build the game again even if this version is already online
+        type: boolean
+        default: false
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GODOT: 4.7.2
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: server
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: deploy
+        working-directory: server
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::No Cloudflare secrets yet: the website and the download work, friends do not."
+            exit 0
+          fi
+          set -o pipefail
+          npx --yes wrangler@4 deploy 2>&1 | tee deploy.log
+          url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          [ -n "$url" ] || { echo "::error::The server was sent, but it has no workers.dev address. Open Workers & Pages once at dash.cloudflare.com, then run this again."; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # (without the folder of old update packages, almost a gigabyte)
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/versions/
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^config\/version="\([0-9.]*\)"$/\1/p' project.godot)
+          [ -n "$v" ] || { echo "::error::No config/version in project.godot"; exit 1; }
+          new=true
+          if [ "${{ inputs.rebuild }}" != "true" ] && gh release view "v$v" --json assets -q '.assets[].name' | grep -q '^Sunward-Windows.zip$'; then new=false; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "::notice::Version $v, build: $new"
+      - if: steps.v.outputs.new == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT }}-windows
+      - if: steps.v.outputs.new == 'true'
+        name: Get Godot
+        run: |
+          if [ ! -x ~/godot/godot ]; then
+            mkdir -p ~/godot && cd ~/godot
+            base=https://github.com/godotengine/godot/releases/download/$GODOT-stable
+            curl -fsSLo g.zip "$base/Godot_v$GODOT-stable_linux.x86_64.zip"
+            unzip -q g.zip && mv Godot_v*_linux.x86_64 godot && chmod +x godot && rm g.zip
+            curl -fsSLo t.zip "$base/Godot_v$GODOT-stable_export_templates.tpz"
+            unzip -q -j t.zip templates/windows_release_x86_64.exe templates/version.txt -d templates && rm t.zip
+          fi
+          mkdir -p ~/.local/share/godot/export_templates
+          ln -sfn ~/godot/templates ~/.local/share/godot/export_templates/$GODOT.stable
+      - if: steps.v.outputs.new == 'true'
+        name: Build the game
+        run: |
+          rm -rf .godot && mkdir -p build/Sunward
+          ~/godot/godot --headless --path . --import > import.log 2>&1 || true
+          ~/godot/godot --headless --path . --export-release Windows build/Sunward/Sunward.exe 2>&1 | tee export.log | grep -v "Storing File" | tail -20
+          test -s build/Sunward/Sunward.exe && test "$(stat -c %s build/Sunward/Sunward.pck)" -gt 300000000 || { tail -50 import.log; echo "::error::The export is not complete"; exit 1; }
+          if grep -q "SCRIPT ERROR\|Parse Error" import.log export.log; then grep -A3 "SCRIPT ERROR\|Parse Error" import.log export.log | head -20; echo "::error::A script has an error"; exit 1; fi
+          cp CREDITS.txt export/*.txt build/Sunward/
+          cd build && zip -q -r -6 Sunward-Windows.zip Sunward && ls -la Sunward Sunward-Windows.zip
+      - if: steps.v.outputs.new == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: game
+          path: build/Sunward-Windows.zip
+          compression-level: 0
+          retention-days: 3
+
+  try:
+    needs: build
+    if: needs.build.outputs.new == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: game
+      - name: Start it once (without a window)
+        shell: pwsh
+        run: |
+          Expand-Archive Sunward-Windows.zip .
+          $log = "$pwd\try.log"
+          $p = Start-Process Sunward\Sunward.exe -ArgumentList "--headless","--quit-after","400","--log-file",$log -PassThru
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); Get-Content $log -Tail 40; throw "It did not close by itself" }
+          Get-Content $log -Tail 40
+          if ($p.ExitCode -ne 0) { throw "It ended with code $($p.ExitCode)" }
+          if (Select-String -Path $log -Pattern "SCRIPT ERROR|Parse Error|Failed to load" -Quiet) { throw "There are errors in the log" }
+
+  release:
+    needs: [build, try]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      V: v${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: game
+      - run: |
+          if gh release view "$V" > /dev/null 2>&1; then
+            gh release upload "$V" Sunward-Windows.zip --clobber
+          else
+            gh release create "$V" Sunward-Windows.zip --target "$GITHUB_SHA" --title "Sunward ${V#v}" --notes "Unpack the zip file and start Sunward.exe. More on the website."
+          fi
+
+  site:
+    needs: [server, build, release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: site
+      - id: pages
+        uses: actions/configure-pages@v6
+      - name: Newest version and address of the server
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER: ${{ needs.server.outputs.url }}
+          BASE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          # (if the server could not be sent this time, the game keeps using the one it has)
+          if [ -z "$SERVER" ]; then SERVER=$(curl -fsS "$BASE/online.json" 2>/dev/null | jq -r '.server // ""' 2>/dev/null || true); fi
+          rel=$(gh release view --json tagName,assets -q '{v: .tagName, size: ([.assets[] | select(.name == "Sunward-Windows.zip") | .size] | first // 0)}' 2>/dev/null || echo '{"v":"","size":0}')
+          jq -n --arg s "$SERVER" --argjson r "$rel" '{version: ($r.v | ltrimstr("v")), size: $r.size, server: $s}' > site/online.json
+          cat site/online.json
+          rm -f site/.gdignore
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v5

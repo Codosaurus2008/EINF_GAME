@@ -262,6 +262,8 @@ func _bench(pl: Dictionary) -> void:
 			bench.draw_string(UI.font(), rm + Vector2(-78, 78), Game.legend_name(pid) if legend else "chance that it works", HORIZONTAL_ALIGNMENT_CENTER, 156, 14, UI.GOLD if legend else UI.SOFT)
 			if Game.fuse_luck > 0.0 and not legend:
 				bench.draw_string(UI.font(), rm + Vector2(-88, 98), "+%d %% learned from failures" % int(round(Game.fuse_luck * 100.0)), HORIZONTAL_ALIGNMENT_CENTER, 176, 13, UI.GREEN)
+			if Radio.bonus() > 0.0 and not legend:
+				bench.draw_string(UI.font(), rm + Vector2(-88, 118 if Game.fuse_luck > 0.0 else 98), Radio.bonus_text(), HORIZONTAL_ALIGNMENT_CENTER, 176, 13, UI.ORANGE)
 		else:
 			bench.draw_string(UI.font(), Vector2(912, 108), "%d of 3 animals" % names.size(), HORIZONTAL_ALIGNMENT_CENTER, 156, 16, UI.SOFT))
 

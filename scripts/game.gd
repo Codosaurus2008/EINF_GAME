@@ -219,6 +219,7 @@ var planet_dev: Dictionary = {}
 ## repair is done (0 = none). Repairs continue while the game is closed.
 var capsule: Dictionary = {"hull": 100.0, "crashed": false, "repair_end": 0.0, "repair_total": 0.0}
 var sun_freed := false             # the finale has been won
+var online: Dictionary = {}        # the radio: call sign, friends, torches (see Radio)
 
 
 func _ready() -> void:
@@ -379,6 +380,7 @@ func new_game() -> void:
 	mine_kits = {}
 	planet_dev = {}
 	sun_freed = false
+	online = {}
 	capsule = {"hull": 100.0, "crashed": false, "repair_end": 0.0, "repair_total": 0.0}
 	# (Dec 26: you yourself are no soldier any more - you fly, explore, catch and breed)
 	units.append(make_unit(["pebble"], "Rocky"))
@@ -741,7 +743,7 @@ func set_level(u: Dictionary, lvl: int) -> void:
 ## Chance of a new hybrid (otherwise a copy of a parent hatches)
 func hybrid_chance(a: Dictionary, b: Dictionary) -> float:
 	var extra := (level(a) - 1) + (level(b) - 1)
-	return minf(HYBRID_CHANCE_MAX, HYBRID_CHANCE_BASE + HYBRID_CHANCE_PER_LEVEL * extra)
+	return minf(HYBRID_CHANCE_MAX, HYBRID_CHANCE_BASE + HYBRID_CHANCE_PER_LEVEL * extra + Radio.bonus())
 
 
 ## Elements of the child: all elements of both parents
@@ -1351,7 +1353,7 @@ func fuse_chance(picks: Array, planet_id := "") -> float:
 	var sum := 0.0
 	for s: String in picks:
 		sum += AnimalTraits.fusibility(CatchTraits.species_of(s))
-	return clampf(sum / picks.size() + fuse_luck, 0.1, 0.97)
+	return clampf(sum / picks.size() + fuse_luck + Radio.bonus(), 0.1, 0.97)
 
 
 ## A creature genmodded from these animals (lab entries): its body (dna = the species), the
@@ -1818,7 +1820,7 @@ func save_game() -> void:
 			"breed_charges": breed_charges, "next_id": next_id, "breeding": breeding, "coins": coins, "gems": gems,
 			"shards": _shards, "infinite_shards": infinite_shards, "shard_rules": SHARD_RULES, "samples": samples, "lab_version": LAB_VERSION, "genmod_job": genmod_job, "sampled": sampled, "mine_kits": mine_kits, "cargo": cargo,
 			"planet_dev": planet_dev, "capsule": capsule, "sun_freed": sun_freed, "pods": pods,
-			"dev": dev, "orders": orders, "fuse_luck": fuse_luck, "first_fusion": first_fusion}))
+			"dev": dev, "orders": orders, "fuse_luck": fuse_luck, "first_fusion": first_fusion, "online": online}))
 
 
 func load_game() -> void:
@@ -1862,6 +1864,8 @@ func load_game() -> void:
 	dev = bool(data.get("dev", true))
 	var od = data.get("orders", {})
 	orders = od if typeof(od) == TYPE_DICTIONARY else {}
+	var ol = data.get("online", {})
+	online = ol if typeof(ol) == TYPE_DICTIONARY else {}
 	fuse_luck = float(data.get("fuse_luck", 0.0))
 	first_fusion = bool(data.get("first_fusion", false))
 	sampled = {}
@@ -1956,6 +1960,8 @@ func load_game() -> void:
 
 
 func reset_game() -> void:
+	var keep := online           # (a new start is still the same person: the friends stay)
 	new_game()
+	online = keep
 	save_game()
 	changed.emit()

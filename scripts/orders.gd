@@ -22,6 +22,7 @@ const EASY := [
 	["mine", "Empty a shard mine", "mine", 1, 6, "mine"],
 	["land", "Land on %d planets", "landed", 2, 6, "two"],
 	["fuse", "Start a fusion", "fuse", 1, 6, ""],
+	["torch", "Light a torch for a friend", "torch", 1, 6, "friend"],
 ]
 const MEDIUM := [
 	["fly", "Catch %d animals that fly", "flying", 2, 12, ""],
@@ -33,6 +34,7 @@ const MEDIUM := [
 	["fish", "Catch %d animals in the water", "fish", 2, 12, "aquora"],
 	["level", "Bring a creature to a new level", "levels", 1, 12, ""],
 	["kinds", "Catch %d different species", "kinds", 4, 12, ""],
+	["friendly", "Win a fight against a friend's team", "friendly", 1, 12, "team"],
 ]
 const HARD := [
 	["danger", "Catch %d dangerous animals", "danger", 2, 20, ""],
@@ -71,6 +73,7 @@ const PROGRAMME := [
 	["Long ride", "ride", [500, 3000, 10000, 30000], "Ride %d m"],
 	["Weatherproof", "survived", [1, 5, 15, 40], "Be out in %d disasters and live"],
 	["Come back", "days", [7, 21, 50, 100], "Play on %d days"],
+	["Torchbearer", "torch", [3, 15, 50, 150], "Light %d torches for friends"],
 ]
 const STEP_PAY := [10, 25, 60, 140, 300]
 
@@ -239,6 +242,10 @@ static func _possible(need: String) -> bool:
 			return Game.conquered >= 1
 		"umbra":
 			return Game.conquered < Game.SUN
+		"friend":
+			return Radio.joined() and not Radio.friends().is_empty()
+		"team":
+			return Radio.joined() and Radio.friends().any(func(f: Dictionary) -> bool: return bool(f["army"]))
 		"aquora":
 			return Game.conquered >= 3
 		"scan":
@@ -312,7 +319,7 @@ static func start_step() -> int:
 static func say(what: String, n: int) -> String:
 	var s := what % n
 	if n == 1:
-		s = s.replace("animals", "animal").replace("fusions that work", "fusion that works").replace("disasters", "disaster").replace("planets", "planet")
+		s = s.replace("animals", "animal").replace("fusions that work", "fusion that works").replace("disasters", "disaster").replace("planets", "planet").replace("torches", "torch")
 	return s
 
 
