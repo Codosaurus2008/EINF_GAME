@@ -14,10 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { n: "r1", x: "", os: macos-15 }
-          - { n: "r2", x: "", os: macos-latest }
-          - { n: "r3", x: "--audio-driver Dummy", os: macos-latest }
-          - { n: "r4", x: "", os: macos-14 }
+          - { n: "r1", os: macos-15, t: "aquora ride ride ride ride" }
+          - { n: "r2", os: macos-latest, t: "aquora ride planet_voltara shot_voltara planet_mycelia shot_mycelia planet_pebble shot_pebble perf" }
+          - { n: "r3", os: macos-latest, t: "verdis ride planet_ferrum shot_ferrum planet_solara shot_solara planet_glacia ride planet_aquora wave_ride swim" }
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -31,11 +30,12 @@ jobs:
           A=Sunward.app/Contents/MacOS/Sunward; U="$HOME/Library/Application Support/Godot/app_userdata/Sunward"; mkdir -p "$U/shader_cache"
           printf '%s' "10 0af8f71249129bc0eb988f7f13f0de13 4.7.2-stable (official) ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Version 26.7.3 (Build 25G342)) OpenGL ES 3.0 (ANGLE 2.1.1 git hash: aaebda1c5a40)" > "$U/shader_cache/commissioned.txt"
           system_profiler SPAudioDataType | head -20
-          for r in 1 2 3 4 5; do
-            printf '%s\n' aquora keys keys keys keys keys keys > "$U/autotest.txt"; T0=$(date +%s); $A ${{ matrix.x }} --windowed --resolution 960x540 --log-file "$PWD/$r.log" > $r.txt 2>&1 & P=$!
-            for i in $(seq 1 70); do sleep 8; kill -0 $P 2>/dev/null || break; done; kill $P 2>/dev/null; wait $P; c=$?
-            echo "==== round $r ended with $c after $(($(date +%s)-T0)) s, catches: $(grep -ac 'k_catches PASS' $r.txt) of $(grep -ac 'k_catches' $r.txt)"
-            [ $c = 0 ] || tail -12 $r.txt | cut -c1-220
+          for r in 1 2 3 4; do
+            for w in ${{ matrix.t }}; do echo "${w//_/ }"; done | sed 's/wave ride/wave_ride/' > "$U/autotest.txt"; T0=$(date +%s)
+            script -q $r.txt $A --windowed --resolution 960x540 > /dev/null 2>&1 & P=$!
+            for i in $(seq 1 75); do sleep 8; kill -0 $P 2>/dev/null || break; done; pkill Sunward; wait $P; c=$?
+            echo "==== round $r ended with $c after $(($(date +%s)-T0)) s"; grep -aE "RESULT|ready after|shot|done after" $r.txt | cut -c1-170
+            grep -aq "done after" $r.txt || { echo "--- not finished:"; tail -25 $r.txt | cut -c1-260; }
           done
           sleep 5; ls -la ~/Library/Logs/DiagnosticReports/ /Library/Logs/DiagnosticReports/ 2>/dev/null
           python3 - <<'P'
