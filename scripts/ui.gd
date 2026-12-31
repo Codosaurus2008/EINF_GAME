@@ -22,6 +22,7 @@ const ORANGE := Color("#d9703a")
 const LINE := Color(0.93, 0.89, 0.80, 0.14)
 
 static var _theme: Theme
+static var mac := OS.get_name() == "macOS"      # (Dec 31: there is a version for Mac and Linux now)
 static var _bold: Font
 
 ## All text is a bit larger than the numbers in the code (and never tiny)
@@ -238,6 +239,16 @@ static func guide_button(parent: Node, title: String, text: String, color := CYA
 	return b
 
 
+## The names of the keys as they are on this computer. On a Mac, F11 belongs to the system and Ctrl + click
+## is a right click: there it is Cmd + F, and Option does the same as Ctrl.
+static func keys(s: String) -> String:
+	return s.replace("F11", "Cmd+F").replace("F1", "fn+F1").replace("Ctrl", "Option") if mac else s
+
+
+static func ctrl_held() -> bool:
+	return Input.is_physical_key_pressed(KEY_CTRL) or (mac and Input.is_physical_key_pressed(KEY_ALT))
+
+
 ## The guide box itself (with_close: a Close button; without: hidden by a key, e.g. F1 on a planet)
 static func guide_box(parent: Node, title: String, text: String, color := CYAN,
 		at := Vector2(12, 430), width := 340.0, with_close := true) -> Control:
@@ -251,8 +262,8 @@ static func guide_box(parent: Node, title: String, text: String, color := CYAN,
 	vb.add_theme_constant_override("separation", 4)
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	p.add_child(vb)
-	vb.add_child(label(title, 16, color.lightened(0.25)))
-	var body := wrap_label(text, 13, TEXT, width - 24.0)
+	vb.add_child(label(keys(title), 16, color.lightened(0.25)))
+	var body := wrap_label(keys(text), 13, TEXT, width - 24.0)
 	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(body)
 	if with_close:

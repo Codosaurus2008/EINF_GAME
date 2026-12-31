@@ -533,7 +533,7 @@ func _input(event: InputEvent) -> void:
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo:
 		return
-	if k.physical_keycode == KEY_F11:
+	if k.physical_keycode == KEY_F11 or (UI.mac and k.meta_pressed and k.physical_keycode == KEY_F):
 		_toggle_fullscreen()
 		get_viewport().set_input_as_handled()
 	# Backspace = the back button (also on a planet, where the mouse steers the view)
@@ -682,7 +682,7 @@ func toggle_exit_menu() -> void:
 		Game.save_game()
 		get_tree().quit())
 	vb.add_child(quit_b)
-	var hint := UI.label("Esc closes this menu  ·  F11 fullscreen  ·  a battle in progress waits", 13, UI.SOFT)
+	var hint := UI.label(UI.keys("Esc closes this menu  ·  F11 fullscreen  ·  a battle in progress waits"), 13, UI.SOFT)
 	hint.position = Vector2(110, 664)
 	dim.add_child(hint)
 
