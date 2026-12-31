@@ -259,6 +259,9 @@ static func guide_box(parent: Node, title: String, text: String, color := CYAN,
 		var ok := button("Close", color, Vector2(90, 28), 13)
 		ok.pressed.connect(p.queue_free)
 		vb.add_child(ok)
+	# (Dec 31: a long text moves the box up, so that its Close button is always on the screen)
+	p.resized.connect(func():
+		p.position.y = maxf(8.0, minf(at.y, p.get_viewport_rect().size.y - p.size.y - 8.0)))
 	return p
 
 

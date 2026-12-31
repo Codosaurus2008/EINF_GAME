@@ -2,7 +2,8 @@ extends Node
 ## Global game data, rules and save. Available everywhere as `Game`.
 ## All numbers for balancing are at the top of this file.
 ##
-## LORE: the Umbra drink the light of the planets and use the animals for what they can do. The animals
+## LORE: a shadow has no light of its own. The Umbra live by standing between the worlds and the Sun, and
+## they use the animals for what they can do. The animals
 ## of every planet have adapted to it in their own way: one element, one strength. Some got away to the
 ## asteroid Pebble - and would not leave your ship again. So you free one planet after the other. On a
 ## freed planet you catch animals and fuse three of them into a creature of its element; on the ship
@@ -17,8 +18,7 @@ signal genmod_done(ok: bool)        # a genmod fusion has finished (worked or no
 
 # ---------------------------------------------------------------- THE SOLAR SYSTEM
 # n = distance step from the outside. The asteroid is n = 0, the sun is n = 8.
-# Every planet = one element with one strength: how its animals have adapted to it. The Umbra drink
-# the light of the planets and use the animals for what they can do.
+# Every planet = one element with one strength: how its animals have adapted to it.
 const PLANETS := [
 	{"id": "pebble", "name": "Pebble", "kind": "Asteroid", "species": "Cragram", "prefix": "Scrap",
 		"tool": "makes do with anything", "color": Color("#b39c86"), "accent": Color("#e6c28c"), "strength": "improvise",
@@ -42,11 +42,11 @@ const PLANETS := [
 		"tool": "stores lightning", "color": Color("#7468a6"), "accent": Color("#ddd08a"), "strength": "chain_lightning",
 		"desc": "Endless storms. The animals here keep lightning in their bodies. The Umbra tap it like a battery."},
 	{"id": "solara", "name": "Solara", "kind": "Light world", "species": "Heliolion", "prefix": "Lumi",
-		"tool": "drinks light", "color": Color("#e0bf66"), "accent": Color("#f2e8d0"), "strength": "sunbeam",
-		"desc": "So close to the Sun that the animals here drink light. The Umbra take it from them, day after day."},
+		"tool": "keeps the light", "color": Color("#e0bf66"), "accent": Color("#f2e8d0"), "strength": "sunbeam",
+		"desc": "So close to the Sun that the animals here carry its light inside them. The Umbra, who have none, take it from them day after day."},
 	{"id": "sun", "name": "The Sun", "kind": "Star", "species": "Corona", "prefix": "Sol",
 		"tool": "burns", "color": Color("#df8e3a"), "accent": Color("#f0dfae"), "strength": "radiance",
-		"desc": "The heart of the system. The Umbra feed on its light, and every year it gets a little darker. Free it, and everybody is free."},
+		"desc": "The heart of the system. It shines as it always has, but the Umbra stand before it, and every year less of its light arrives. Free it, and everybody is free."},
 ]
 const SUN := 8
 const ENEMY_NAME := "Umbra"

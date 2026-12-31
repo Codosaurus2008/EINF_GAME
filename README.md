@@ -1,9 +1,10 @@
 # Sunward
 
-You are the last pilot of an old research ship in a solar system that is getting darker. The **Umbra**
-drink the light of the planets and use the animals for what they can do: the ice armour of Glacia, the
-healing of Aquora, the lightning of Voltara. Some animals got away. They came to **Pebble**, the lonely
-rock at the edge that the Umbra overlooked - and would not leave your ship again.
+You are the last pilot of an old research ship in a solar system that is getting darker. A shadow has no
+light of its own. The **Umbra** live by standing between the worlds and the Sun, and they use the animals
+for what they can do: the ice armour of Glacia, the healing of Aquora, the lightning of Voltara. Some
+animals got away. They came to **Pebble**, the lonely rock at the edge that the Umbra overlooked - and
+would not leave your ship again.
 
 So you fly: free one planet after the other, all the way in to the Sun.
 
@@ -58,7 +59,7 @@ Umbra always just as strong as your crew. To play the real game, make a new play
 | Verdis (jungle) | nobody sees them coming | Ambush: the first attack does triple damage |
 | Ferrum (iron and lava) | hit through any armour | Heavy Shot: ignores armour, +20% damage |
 | Voltara (storms) | store lightning | Chain Lightning: hits jump to 2 more enemies |
-| Solara (light) | drink light | Sunbeam: 25% chance of double damage |
+| Solara (light) | keep the light | Sunbeam: 25% chance of double damage |
 | The Sun | - | Radiance: 50% extra damage by burning |
 
 Strengths grow at level 4 (x1.5) and level 7 (x2).

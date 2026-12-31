@@ -54,7 +54,7 @@ const YAW := -0.42                   # how the turntable stands
 ## what the poster says behind each creature
 const CALLS := {"pebble": ["КАМНЕРОГ", "MAKES DO WITH ANYTHING"], "glacia": ["ЛЕДОБИВЕНЬ", "ARMOUR GROWS IN THE COLD"], "mycelia": ["ГРИБНИК", "WHO EATS ME, LEARNS"],
 	"aquora": ["ПРИЛИВ", "EVERY WOUND CLOSES"], "verdis": ["ХОДУЛЬНИК", "YOU DID NOT SEE IT"], "ferrum": ["УГЛЕКЛЫК", "THROUGH ANY WALL"],
-	"voltara": ["ГРОЗОВИК", "DO NOT TOUCH"], "solara": ["СОЛНЦЕЛЕВ", "DRINKS THE NOON"], "sun": ["СОЛНЦЕ", "BURNS"]}
+	"voltara": ["ГРОЗОВИК", "DO NOT TOUCH"], "solara": ["СОЛНЦЕЛЕВ", "KEEPS THE NOON"], "sun": ["СОЛНЦЕ", "BURNS"]}
 
 var hall: ArmyScreen
 var u: Dictionary

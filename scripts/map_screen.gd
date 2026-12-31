@@ -105,7 +105,7 @@ func _ready() -> void:
 	info_box.child_entered_tree.connect(func(n: Node): _tame.call_deferred(n))
 
 	map_guide = UI.guide_button(self, "Welcome to Sunward",
-		"The Umbra drink the light of the planets and use the animals for what they can do. Some animals got away to Pebble - and would not leave your ship again. So you fly: free the planets one by one, up to the Sun.\n\n·  Click a planet to see it. The next one to free has a Free! button: that starts a battle.\n·  On a freed planet you land, catch animals and set up a shard mine.\n·  Crew: the hall of your ship - your creatures wait there. Feed them, combine them in the hybreeding lab.\n\nThe small (i) buttons explain more.",
+		"A shadow has no light of its own. The Umbra live by standing between the worlds and the Sun, and they use the animals for what they can do. Some animals got away to Pebble - and would not leave your ship again. So you fly: free the planets one by one, up to the Sun.\n\n·  Click a planet to see it. The next one to free has a Free! button: that starts a battle.\n·  On a freed planet you land, catch animals and set up a shard mine.\n·  Crew: the hall of your ship - your creatures wait there. Feed them, combine them in the hybreeding lab.\n\nThe small (i) buttons explain more.",
 		UI.GOLD, Vector2(1166, 676), Vector2(906, 360), 350.0)
 	goal_label = UI.label("", 15, UI.SOFT)       # (the goal is in the page's (i) now)
 	goal_label.position = Vector2(20, 690)
