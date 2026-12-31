@@ -8,15 +8,15 @@ permissions:
 jobs:
   look:
     name: look (${{ matrix.n }})
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { n: "mac", x: "" }
-          - { n: "windows", x: "--audio-driver Dummy" }
-          - { n: "linux", x: "--render-thread safe --single-window" }
+          - { n: "mac", x: "", os: macos-latest }
+          - { n: "windows", x: "", os: macos-15-intel }
+          - { n: "linux", x: "--audio-driver Dummy", os: macos-15 }
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -32,7 +32,7 @@ jobs:
           system_profiler SPAudioDataType | head -20
           for r in 1 2 3 4 5; do
             printf '%s\n' aquora keys keys keys keys keys keys > "$U/autotest.txt"; T0=$(date +%s); $A ${{ matrix.x }} --verbose --windowed --resolution 960x540 --log-file "$PWD/$r.log" > $r.txt 2>&1 & P=$!
-            for i in $(seq 1 45); do sleep 8; kill -0 $P 2>/dev/null || break; done; kill $P 2>/dev/null; wait $P; c=$?
+            for i in $(seq 1 70); do sleep 8; kill -0 $P 2>/dev/null || break; done; kill $P 2>/dev/null; wait $P; c=$?
             echo "==== round $r ended with $c after $(($(date +%s)-T0)) s, catches: $(grep -ac 'k_catches PASS' $r.txt) of $(grep -ac 'k_catches' $r.txt)"
             [ $c = 0 ] || tail -12 $r.txt | cut -c1-220
           done
