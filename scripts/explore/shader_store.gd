@@ -84,7 +84,7 @@ static func keep_all(n: Node) -> void:
 ## them was loaded again at every start). If anything does not fit, Godot simply works as usual.
 static func prepare() -> void:
 	var v := Engine.get_version_info()
-	if "%d.%d.%d" % [v["major"], v["minor"], v["patch"]] != ProgramList.ENGINE or RenderingServer.get_current_rendering_driver_name() != "opengl3":
+	if "%d.%d.%d" % [v["major"], v["minor"], v["patch"]] != ProgramList.ENGINE or not RenderingServer.get_current_rendering_driver_name().begins_with("opengl3"):
 		return
 	var store := "user://shader_cache/"
 	if not DirAccess.dir_exists_absolute(store):

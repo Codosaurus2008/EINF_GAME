@@ -87,7 +87,9 @@ func _ready() -> void:
 ## (Dec 30) Which version this is - and the way to the website if there is a newer one
 func _version() -> void:
 	var l := UI.label("Version %s" % ProjectSettings.get_setting("application/config/version", "?"), 13, Color(UI.SOFT, 0.8))
-	l.position = Vector2(84, 684)
+	l.position = Vector2(1280 - 28 - 240, 18)
+	l.size.x = 240
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	add_child(l)
 	if Radio.me == null:
 		return
