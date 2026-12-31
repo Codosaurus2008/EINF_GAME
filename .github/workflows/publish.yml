@@ -2,8 +2,8 @@
 # and pushed - or by hand: Actions > Publish Sunward > Run workflow.
 #
 #   server   the small radio station for friends (only if the two Cloudflare secrets are set)
-#   build    the game as a Windows program - only for a version that has no release yet
-#   try      starts that program once on a real Windows computer
+#   build    the game for Windows, Mac and Linux - only for a version that has no release yet
+#   try      starts each of them once on a computer of its kind
 #   release  offers it for download
 #   site     the website, with the address of the server and the newest version in online.json
 name: Publish Sunward
@@ -80,7 +80,7 @@ jobs:
           v=$(sed -n 's/^config\/version="\([0-9.]*\)"$/\1/p' project.godot)
           [ -n "$v" ] || { echo "::error::No config/version in project.godot"; exit 1; }
           new=true
-          if [ "${{ inputs.rebuild }}" != "true" ] && gh release view "v$v" --json assets -q '.assets[].name' | grep -q '^Sunward-Windows.zip$'; then new=false; fi
+          if [ "${{ inputs.rebuild }}" != "true" ] && [ "$(gh release view "v$v" --json assets -q '.assets[].name' 2>/dev/null | grep -c '^Sunward-\(Windows.zip\|Mac.zip\|Linux.tar.gz\)$')" = 3 ]; then new=false; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "new=$new" >> "$GITHUB_OUTPUT"
           echo "::notice::Version $v, build: $new"
@@ -88,7 +88,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/godot
-          key: godot-${{ env.GODOT }}-windows
+          key: godot-${{ env.GODOT }}-three
       - if: steps.v.outputs.new == 'true'
         name: Get Godot
         run: |
@@ -98,38 +98,72 @@ jobs:
             curl -fsSLo g.zip "$base/Godot_v$GODOT-stable_linux.x86_64.zip"
             unzip -q g.zip && mv Godot_v*_linux.x86_64 godot && chmod +x godot && rm g.zip
             curl -fsSLo t.zip "$base/Godot_v$GODOT-stable_export_templates.tpz"
-            unzip -q -j t.zip templates/windows_release_x86_64.exe templates/version.txt -d templates && rm t.zip
+            unzip -q -j t.zip templates/windows_release_x86_64.exe templates/linux_release.x86_64 templates/macos.zip templates/version.txt -d templates && rm t.zip
           fi
           mkdir -p ~/.local/share/godot/export_templates
           ln -sfn ~/godot/templates ~/.local/share/godot/export_templates/$GODOT.stable
       - if: steps.v.outputs.new == 'true'
         name: Build the game
         run: |
-          rm -rf .godot && mkdir -p build/Sunward
+          rm -rf .godot && mkdir -p build/windows/Sunward build/mac build/linux/Sunward
+          # (Apple's own chips want their textures in another format; only the Mac version carries it)
+          sed -i 's/^\[rendering\]$/[rendering]\n\ntextures\/vram_compression\/import_etc2_astc=true/' project.godot
           ~/godot/godot --headless --path . --import > import.log 2>&1 || true
-          ~/godot/godot --headless --path . --export-release Windows build/Sunward/Sunward.exe 2>&1 | tee export.log | grep -v "Storing File" | tail -20
-          test -s build/Sunward/Sunward.exe && test "$(stat -c %s build/Sunward/Sunward.pck)" -gt 300000000 || { tail -50 import.log; echo "::error::The export is not complete"; exit 1; }
+          export_to() { ~/godot/godot --headless --path . --export-release "$1" "$2" 2>&1 | tee -a export.log | grep -v "Storing File" | tail -8; }
+          export_to Windows build/windows/Sunward/Sunward.exe
+          export_to Linux build/linux/Sunward/Sunward.x86_64
+          export_to Mac build/mac/Sunward-Mac.zip
+          big() { test -f "$1" && test "$(stat -c %s "$1")" -gt "$2" || { tail -50 import.log; echo "::error::The export is not complete: $1"; exit 1; }; }
+          big build/windows/Sunward/Sunward.exe 50000000; big build/windows/Sunward/Sunward.pck 300000000
+          big build/linux/Sunward/Sunward.x86_64 50000000; big build/linux/Sunward/Sunward.pck 300000000
+          big build/mac/Sunward-Mac.zip 300000000
           if grep -q "SCRIPT ERROR\|Parse Error" import.log export.log; then grep -A3 "SCRIPT ERROR\|Parse Error" import.log export.log | head -20; echo "::error::A script has an error"; exit 1; fi
-          cp CREDITS.txt export/*.txt build/Sunward/
-          cd build && zip -q -r -6 Sunward-Windows.zip Sunward && ls -la Sunward Sunward-Windows.zip
+          papers() { cp CREDITS.txt "export/LICENSE Godot.txt" "$1/" && cp "export/READ ME $2.txt" "$1/READ ME.txt"; }
+          papers build/windows/Sunward Windows; papers build/linux/Sunward Linux; papers build/mac Mac
+          chmod +x build/linux/Sunward/Sunward.x86_64
+          (cd build/windows && zip -q -r -6 Sunward-Windows.zip Sunward)
+          (cd build/linux && tar -czf Sunward-Linux.tar.gz Sunward)
+          (cd build/mac && zip -q -6 Sunward-Mac.zip "READ ME.txt" CREDITS.txt "LICENSE Godot.txt")
+          ls -la build/*/ && df -h . | tail -1
       - if: steps.v.outputs.new == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: game
-          path: build/Sunward-Windows.zip
+          name: windows
+          path: build/windows/Sunward-Windows.zip
+          compression-level: 0
+          retention-days: 3
+      - if: steps.v.outputs.new == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: build/mac/Sunward-Mac.zip
+          compression-level: 0
+          retention-days: 3
+      - if: steps.v.outputs.new == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: build/linux/Sunward-Linux.tar.gz
           compression-level: 0
           retention-days: 3
 
   try:
     needs: build
     if: needs.build.outputs.new == 'true'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest }
+          - { name: linux, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: game
-      - name: Start it once (without a window)
+          name: ${{ matrix.name }}
+      - name: Start it once on Windows (without a window)
+        if: matrix.name == 'windows'
         shell: pwsh
         run: |
           Expand-Archive Sunward-Windows.zip .
@@ -139,9 +173,37 @@ jobs:
           Get-Content $log -Tail 40
           if ($p.ExitCode -ne 0) { throw "It ended with code $($p.ExitCode)" }
           if (Select-String -Path $log -Pattern "SCRIPT ERROR|Parse Error|Failed to load" -Quiet) { throw "There are errors in the log" }
+      - name: Start it once on Linux (without a window)
+        if: matrix.name == 'linux'
+        timeout-minutes: 6
+        run: |
+          set -o pipefail
+          tar -xzf Sunward-Linux.tar.gz && ls -la Sunward
+          Sunward/Sunward.x86_64 --headless --quit-after 400 --log-file "$PWD/try.log" | tail -40
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load" try.log; then exit 1; fi
+
+  # (GitHub often has no Mac free. Then the Mac version is offered without this step; if it does not start, nothing is)
+  try-mac:
+    needs: build
+    if: needs.build.outputs.new == 'true'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mac
+      - name: Start it once on a Mac (without a window)
+        run: |
+          set -o pipefail
+          unzip -q Sunward-Mac.zip && ls -la
+          codesign --verify --deep --strict --verbose=2 Sunward.app
+          lipo -archs Sunward.app/Contents/MacOS/Sunward
+          Sunward.app/Contents/MacOS/Sunward --headless --quit-after 400 --log-file "$PWD/try.log" | tail -40
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load" try.log; then exit 1; fi
 
   release:
-    needs: [build, try]
+    needs: [build, try, try-mac]
+    if: ${{ always() && needs.build.outputs.new == 'true' && needs.try.result == 'success' && needs.try-mac.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -153,12 +215,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: game
+          merge-multiple: true
       - run: |
+          files="Sunward-Windows.zip Sunward-Mac.zip Sunward-Linux.tar.gz"
+          ls -la $files
           if gh release view "$V" > /dev/null 2>&1; then
-            gh release upload "$V" Sunward-Windows.zip --clobber
+            gh release upload "$V" $files --clobber
           else
-            gh release create "$V" Sunward-Windows.zip --target "$GITHUB_SHA" --title "Sunward ${V#v}" --notes "Unpack the zip file and start Sunward.exe. More on the website."
+            gh release create "$V" $files --target "$GITHUB_SHA" --title "Sunward ${V#v}" --notes "For Windows, Mac and Linux. How to start it: <https://codosaurus2008.github.io/EINF_GAME/#sun>"
           fi
 
   site:
@@ -187,8 +251,9 @@ jobs:
         run: |
           # (if the server could not be sent this time, the game keeps using the one it has)
           if [ -z "$SERVER" ]; then SERVER=$(curl -fsS "$BASE/online.json" 2>/dev/null | jq -r '.server // ""' 2>/dev/null || true); fi
-          rel=$(gh release view --json tagName,assets -q '{v: .tagName, size: ([.assets[] | select(.name == "Sunward-Windows.zip") | .size] | first // 0)}' 2>/dev/null || echo '{"v":"","size":0}')
-          jq -n --arg s "$SERVER" --argjson r "$rel" '{version: ($r.v | ltrimstr("v")), size: $r.size, server: $s}' > site/online.json
+          rel=$(gh release view --json tagName,assets -q '{v: .tagName, f: (.assets | map({(.name): .size}) | add)}' 2>/dev/null || echo '{"v":"","f":{}}')
+          jq -n --arg s "$SERVER" --argjson r "$rel" '{version: ($r.v | ltrimstr("v")), size: ($r.f["Sunward-Windows.zip"] // 0),
+            sizes: {windows: ($r.f["Sunward-Windows.zip"] // 0), mac: ($r.f["Sunward-Mac.zip"] // 0), linux: ($r.f["Sunward-Linux.tar.gz"] // 0)}, server: $s}' > site/online.json
           cat site/online.json
           rm -f site/.gdignore
       - uses: actions/upload-pages-artifact@v5

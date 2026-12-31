@@ -33,7 +33,7 @@ var long := 0                        # so many pictures took long
 
 
 static func warm_up(m: Node) -> void:
-	if helper != null or Programs.needed() or RenderingServer.get_current_rendering_driver_name() != "opengl3" or not ResourceLoader.exists(Programs.STOCK):
+	if helper != null or Programs.needed() or not RenderingServer.get_current_rendering_driver_name().begins_with("opengl3") or not ResourceLoader.exists(Programs.STOCK):
 		return
 	helper = Commission.new()
 	helper.quiet = true
@@ -469,4 +469,5 @@ func _draw_board() -> void:
 		b.draw_rect(Rect2(f.position + Vector2(0, 32), Vector2(46, 2)), Color(0, 0, 0, 0.8))
 	b.draw_string(UI.bold_font(), Vector2(222, 648), "%", HORIZONTAL_ALIGNMENT_LEFT, -1, 40, cream)
 	b.draw_string(UI.head_font(), Vector2(290, 616), what, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, cream)
-	b.draw_string(UI.font(), Vector2(290, 645), "Your graphics chip learns every surface of the game now, so that landings are quick and smooth. Only a moment, only this once.", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(cream, 0.72))
+	b.draw_string(UI.font(), Vector2(290, 642), "Your graphics chip learns every surface of the game now, so that landings are quick", HORIZONTAL_ALIGNMENT_LEFT, 740, 16, Color(cream, 0.72))
+	b.draw_string(UI.font(), Vector2(290, 665), "and smooth. This happens only once.", HORIZONTAL_ALIGNMENT_LEFT, 740, 16, Color(cream, 0.72))

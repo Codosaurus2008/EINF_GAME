@@ -117,7 +117,7 @@ const DONE := "user://shader_cache/commissioned.txt"
 
 
 static func needed() -> bool:
-	return RenderingServer.get_current_rendering_driver_name() == "opengl3" and FileAccess.file_exists(STOCK) and not (FileAccess.file_exists(DONE) and FileAccess.get_file_as_string(DONE) == mark())
+	return RenderingServer.get_current_rendering_driver_name().begins_with("opengl3") and FileAccess.file_exists(STOCK) and not (FileAccess.file_exists(DONE) and FileAccess.get_file_as_string(DONE) == mark())
 
 
 ## Everything but the newest rooms has been learned already
@@ -249,7 +249,7 @@ static var patience := 90000          # µs: a picture that takes longer was too
 
 
 static func fetch_quietly(m: Node) -> void:
-	if _quiet_done or needed() or RenderingServer.get_current_rendering_driver_name() != "opengl3" or not ResourceLoader.exists(STOCK):
+	if _quiet_done or needed() or not RenderingServer.get_current_rendering_driver_name().begins_with("opengl3") or not ResourceLoader.exists(STOCK):
 		return
 	_quiet_done = true
 	var r := Room.new()

@@ -24,7 +24,7 @@ const INFO := {
 		["geyser", "Ice geysers", "ground without glowing cracks", "The sea under the ice is boiling up. Where the snow glows blue, a fountain as high as a tower breaks through a moment later: keep moving, keep off the light.", "A fountain threw you into the sky...", 36.0]],
 	"mycelia": [
 		["spores", "Toxic spore fog", "the top of the mesa", "Toxic spores pour out of the ground and rise higher than a house: hills are no help. Climb the mesa (or the tallest mushroom caps) until you stand above the purple sea.", "The spores knocked you out...", 52.0],
-		["bats", "Bat swarm", "the dark: lamp off, stand still", "Thousands of cave bats are waking up. They hunt light and movement: switch off your lamp (5) and stand still or sneak (Ctrl). A cave is no good idea this time.", "The bats were all over you...", 38.0]],
+		["bats", "Bat swarm", "the dark: lamp off, stand still", "Thousands of cave bats are waking up. They hunt light and movement: switch off your lamp (5) and stand still or sneak (C). A cave is no good idea this time.", "The bats were all over you...", 38.0]],
 	"aquora": [
 		["tsunami", "Tsunami", "the rock island", "A tsunami is coming! Get high above the sea: the rock island across the channel (ride a capybara or a goose over, then climb).", "The wave swept you away...", 60.0],
 		["spout", "Waterspout", "away from the spout, under a tree", "A waterspout is walking ashore. It has already swallowed a school of fish - and it has to put them somewhere. Run from the spout; under a tree the fish won't hit you.", "The spout spat you out...", 42.0]],

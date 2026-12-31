@@ -11,7 +11,7 @@ So you fly: free one planet after the other, all the way in to the Sun.
 Made in Godot 4.7 (Compatibility renderer), everything in GDScript. The look: a space programme of the
 eighties, thirty years in service - enamel, bakelite, chipped paint, orange, red and grey.
 
-**Website and download for Windows: <https://codosaurus2008.github.io/EINF_GAME/>**
+**Website and download for Windows, Mac and Linux: <https://codosaurus2008.github.io/EINF_GAME/>**
 
 A new player first sees the **prologue** (37 seconds, *Space* skips it; the first page has a button for it).
 

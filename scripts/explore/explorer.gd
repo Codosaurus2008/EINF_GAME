@@ -226,10 +226,10 @@ func _update_frame(delta: float) -> void:
 		if water_state == "land":
 			run = Input.is_physical_key_pressed(KEY_SHIFT)
 			sink = Input.is_physical_key_pressed(KEY_C)
-			sneaking = (Input.is_physical_key_pressed(KEY_CTRL) or sink) and on_ground
+			sneaking = (UI.ctrl_held() or sink) and on_ground
 		else:
 			# in the water: Space rises, Shift (or C) sinks, Ctrl swims faster
-			run = Input.is_physical_key_pressed(KEY_CTRL)
+			run = UI.ctrl_held()
 			sink = Input.is_physical_key_pressed(KEY_SHIFT) or Input.is_physical_key_pressed(KEY_C)
 		var turn := _key(KEY_RIGHT) - _key(KEY_LEFT)
 		var tilt := _key(KEY_UP) - _key(KEY_DOWN)

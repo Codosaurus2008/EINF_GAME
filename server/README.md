@@ -4,8 +4,8 @@ GitHub shows the website and offers the download. A small server at Cloudflare (
 Everything runs by itself (`.github/workflows/publish.yml`) - these things have to be done once, by hand:
 
 1. **Website** - github.com/Codosaurus2008/EINF_GAME > Settings > Pages > Build and deployment > Source: **GitHub Actions**.
-2. **Push** the project. Under *Actions* you see "Publish Sunward" at work: it builds the Windows program, starts it once on a
-   real Windows computer and puts it under *Releases*. The first time takes longest.
+2. **Push** the project. Under *Actions* you see "Publish Sunward" at work: it builds the game for Windows, Mac and Linux, starts
+   each one once on a computer of its kind and puts them under *Releases*. The first time takes longest.
    The website is then at <https://codosaurus2008.github.io/EINF_GAME/>.
 3. **Friends** - make a free account at dash.cloudflare.com and open *Workers & Pages* once.
    - *Account ID*: shown on that page. *API token*: My Profile > API Tokens > Create Token > template **Edit Cloudflare Workers**.

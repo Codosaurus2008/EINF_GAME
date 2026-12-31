@@ -1,0 +1,19 @@
+SUNWARD
+
+Start:     Sunward.app  (you can move it to your Applications folder)
+Needs:     a Mac with Apple or Intel chip and macOS 11 or newer, about 1.5 GB of free space
+Internet:  only for the page "Friends" - everything else works without it
+
+The first time, your Mac will not open it, because the game has no paid Apple certificate:
+  1. Double-click Sunward.app and close the message with "Done".
+  2. Open System Settings > Privacy & Security and scroll down to "Security".
+  3. Click "Open Anyway" next to Sunward and enter your password. (The button is there for about an hour.)
+
+The first start prepares the graphics once. On a Mac that can take a few minutes.
+
+Cmd + F window / full screen     Esc menu
+On a Mac laptop, hold fn for the keys F1 to F12. Option does the same as Ctrl on other computers.
+Your saved game is in ~/Library/Application Support/Godot/app_userdata/Sunward
+
+Website and new versions: https://codosaurus2008.github.io/EINF_GAME/
+Fonts, sounds and textures of others: CREDITS.txt

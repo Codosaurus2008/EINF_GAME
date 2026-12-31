@@ -61,7 +61,7 @@ const TIPS := [
 	"Point the scanner at an animal (2). A new species fills a page of your field guide - and earns coins.",
 	"Whistle with 4: your animals come galloping, even from behind the next hill.",
 	"Big animals warn you before they charge. Step back slowly - or jump aside at the last moment.",
-	"Sneak with Ctrl. Shy animals only run when they notice you.",
+	"Sneak with C. Shy animals only run when they notice you.",
 	"Aim ahead of a moving animal: the small ring shows where your orb will meet it.",
 	"Throwing an orb from far away, at a runner or at a bird in the air earns extra coins.",
 	"Every planet has its own two disasters - and its own way to survive them. Watch the sky and the ground.",

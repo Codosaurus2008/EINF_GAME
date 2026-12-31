@@ -1729,11 +1729,11 @@ func _screen_frame(delta: float) -> void:
 		flight_label.text = "%s   ·   %s%s" % [how, cond, hull_txt]
 		if keys:
 			if explorer.swimming:
-				keys.text = "W swim where you look  ·  Space up  ·  Shift down  ·  Ctrl faster"
+				keys.text = UI.keys("W swim where you look  ·  Space up  ·  Shift down  ·  Ctrl faster")
 			elif explorer.water_state == "seabed":
 				keys.text = "Space  swim up"
 			else:
-				keys.text = "F1  all keys"
+				keys.text = UI.keys("F1  all keys")
 	else:
 		flight_label.text = ("Leaving %s" % pl["name"]) if leaving else (("In your capsule   ·   %s%s" % [cond, hull_txt]) if capsule.landed else ("Landing on %s   ·   %d m" % [pl["name"], int(capsule.altitude())]))
 		if keys:

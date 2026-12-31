@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sunward: fly to the Sun and win back its light</title>
-<meta name="description" content="Sunward is a free game for Windows. Land on eight small worlds, catch their animals, breed your own creatures and win the Sun back. Friends light torches for each other.">
+<meta name="description" content="Sunward is a free game for Windows, Mac and Linux. Land on eight small worlds, catch their animals, breed your own creatures and win the Sun back. Friends light torches for each other.">
 <meta property="og:title" content="Sunward">
-<meta property="og:description" content="Land on small round worlds, catch their animals, breed creatures and win the Sun back. Free for Windows.">
+<meta property="og:description" content="Land on small round worlds, catch their animals, breed creatures and win the Sun back. Free for Windows, Mac and Linux.">
 <meta property="og:image" content="https://codosaurus2008.github.io/EINF_GAME/img/hero.webp">
 <meta name="theme-color" content="#10131c">
 <link rel="icon" href="img/icon.png">
@@ -21,8 +21,8 @@
 	<div class="hero-text">
 		<h1>Sunward</h1>
 		<p>A shadow has no light of its own. It can only stand between you and the Sun. That is how the Umbra took the worlds, one by one. Fly to them, catch their animals, breed creatures of your own and win the Sun back.</p>
-		<a class="get" href="https://github.com/Codosaurus2008/EINF_GAME/releases/latest/download/Sunward-Windows.zip">Download for Windows</a>
-		<p class="facts" data-facts>Free. Windows 10 or 11.</p>
+		<a class="get" data-main href="https://github.com/Codosaurus2008/EINF_GAME/releases/latest/download/Sunward-Windows.zip">Download for Windows</a>
+		<p class="facts"><span data-facts>Free. Windows 10 or 11.</span> <a href="#sun" data-others>Also for Mac and Linux</a></p>
 	</div>
 </header>
 
@@ -80,23 +80,48 @@
 	<section class="sun" id="sun">
 		<div class="words">
 			<h2>Get the game</h2>
-			<a class="get" href="https://github.com/Codosaurus2008/EINF_GAME/releases/latest/download/Sunward-Windows.zip">Download for Windows</a>
-			<p class="facts" data-facts>Free. Windows 10 or 11.</p>
-			<ol>
-				<li>Unpack the zip file: right-click it, then <b>Extract All</b>.</li>
-				<li>Open the folder and start <b>Sunward.exe</b>.</li>
-				<li>Windows may say that it protected your PC, because the game has no paid signature. Click <b>More info</b>, then <b>Run anyway</b>.</li>
-				<li>The first start prepares the graphics. That takes about half a minute, once.</li>
-			</ol>
+			<div class="gets">
+				<p><a class="get" data-os="windows" href="https://github.com/Codosaurus2008/EINF_GAME/releases/latest/download/Sunward-Windows.zip">Windows</a> <span class="facts">Windows 10 or 11</span></p>
+				<p><a class="get" data-os="mac" href="https://github.com/Codosaurus2008/EINF_GAME/releases/latest/download/Sunward-Mac.zip">Mac</a> <span class="facts">macOS 11 or newer</span></p>
+				<p><a class="get" data-os="linux" href="https://github.com/Codosaurus2008/EINF_GAME/releases/latest/download/Sunward-Linux.tar.gz">Linux</a> <span class="facts">64 bits, Intel or AMD</span></p>
+			</div>
+			<div class="how">
+				<details name="how" data-how="windows" open>
+					<summary>How to start it on Windows</summary>
+					<ol>
+						<li>Unpack the zip file: right-click it, then <b>Extract All</b>.</li>
+						<li>Open the folder and start <b>Sunward.exe</b>.</li>
+						<li>Windows may say that it protected your PC, because the game has no paid signature. Click <b>More info</b>, then <b>Run anyway</b>.</li>
+					</ol>
+				</details>
+				<details name="how" data-how="mac">
+					<summary>How to start it on a Mac</summary>
+					<ol>
+						<li>Double-click the zip file to unpack it, then double-click <b>Sunward.app</b>.</li>
+						<li>Your Mac will refuse the first time, because the game has no paid Apple certificate. Click <b>Done</b>.</li>
+						<li>Open <b>System Settings</b>, then <b>Privacy &amp; Security</b>, and scroll down to Security. Click <b>Open Anyway</b> next to Sunward and enter your password. The button is there for about an hour.</li>
+					</ol>
+					<p>On a Mac laptop, hold <b>fn</b> for the keys F1 to F12. <b>Cmd + F</b> switches between window and full screen.</p>
+				</details>
+				<details name="how" data-how="linux">
+					<summary>How to start it on Linux</summary>
+					<ol>
+						<li>Unpack the file: right-click it, then <b>Extract</b>.</li>
+						<li>Open the folder and start <b>Sunward.x86_64</b>.</li>
+						<li>If nothing happens, right-click it, open <b>Properties</b> and allow running it as a program.</li>
+					</ol>
+				</details>
+			</div>
+			<p>The first start prepares the graphics, once. That takes about half a minute, on a Mac up to a few minutes.</p>
 			<dl>
 				<dt>What your computer needs</dt>
-				<dd>Windows 10 or 11 with 64 bits, a graphics chip with OpenGL 3.3, and 1 GB of free space. It was made on a laptop with Intel Iris Xe graphics. There is no version for Mac or phones.</dd>
+				<dd>A computer with Windows, macOS or Linux, a graphics chip with OpenGL 3.3, and about 1.5 GB of free space. It was made on a Windows laptop with Intel Iris Xe graphics. There is no version for phones or tablets.</dd>
 				<dt>Does it need the internet?</dt>
 				<dd>Only for friends. All worlds, animals and films are in the download, and you can play alone without a connection.</dd>
 				<dt>What does the online part store?</dt>
 				<dd>The call sign you choose, how many worlds you have freed, how many creatures you have, your strongest creature, the team you leave for friends, your friendships, torches, messages and the results of friendly fights. You can delete all of it in the game, on the page Friends. When the game starts, it also asks this website for the newest version. This website uses no cookies and counts nobody.</dd>
 				<dt>Updates</dt>
-				<dd>Download the new version and replace the old folder. Your saved game is kept somewhere else and stays.</dd>
+				<dd>Download the new version and replace the old one. Your saved game is kept somewhere else and stays.</dd>
 			</dl>
 		</div>
 	</section>

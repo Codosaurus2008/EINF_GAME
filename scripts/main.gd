@@ -533,7 +533,7 @@ func _input(event: InputEvent) -> void:
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo:
 		return
-	if k.physical_keycode == KEY_F11:
+	if k.physical_keycode == KEY_F11 or (UI.mac and k.meta_pressed and k.physical_keycode == KEY_F):
 		_toggle_fullscreen()
 		get_viewport().set_input_as_handled()
 	# Backspace = the back button (also on a planet, where the mouse steers the view)
@@ -682,7 +682,7 @@ func toggle_exit_menu() -> void:
 		Game.save_game()
 		get_tree().quit())
 	vb.add_child(quit_b)
-	var hint := UI.label("Esc closes this menu  ·  F11 fullscreen  ·  a battle in progress waits", 13, UI.SOFT)
+	var hint := UI.label(UI.keys("Esc closes this menu  ·  F11 fullscreen  ·  a battle in progress waits"), 13, UI.SOFT)
 	hint.position = Vector2(110, 664)
 	dim.add_child(hint)
 
@@ -891,8 +891,12 @@ func _slip(title: String, text: String, quiet := false) -> void:
 	vb.add_child(UI.wrap_label(text, 14, UI.INK, 280))
 	tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(tag)
-	tag.position = Vector2(1300, 150 + _slips * 70.0)
-	_slips += 1
+	# (under the ones that are still there: some have two lines)
+	var y := 150.0
+	for t: PanelContainer in _slips:
+		y = maxf(y, t.position.y + maxf(t.size.y, t.get_combined_minimum_size().y) + 4.0)
+	tag.position = Vector2(1300, y if y < 560.0 else 150.0)
+	_slips.append(tag)
 	# (long news are wider: everything stays on the screen)
 	var x := minf(960.0, 1264.0 - tag.get_combined_minimum_size().x)
 	var tw := tag.create_tween()
@@ -900,9 +904,9 @@ func _slip(title: String, text: String, quiet := false) -> void:
 	tw.tween_interval(4.0)
 	tw.tween_property(tag, "position:x", 1300.0, 0.4).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_CUBIC)
 	tw.tween_callback(func() -> void:
-		_slips = maxi(0, _slips - 1)
+		_slips.erase(tag)
 		tag.queue_free())
-var _slips := 0
+var _slips: Array[PanelContainer] = []
 
 
 ## (Dec 25) The board with everything that pays shards
