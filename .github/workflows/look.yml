@@ -4,167 +4,38 @@ on:
     branches: [mac-linux]
 permissions:
   contents: read
-env:
-  GODOT: 4.7.2
+  actions: read
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-      new: ${{ steps.v.outputs.new }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # (without the folder of old update packages, almost a gigabyte)
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/versions/
-      - id: v
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          v=$(sed -n 's/^config\/version="\([0-9.]*\)"$/\1/p' project.godot)
-          [ -n "$v" ] || { echo "::error::No config/version in project.godot"; exit 1; }
-          new=true
-          if false && [ "$(gh release view "v$v" --json assets -q '.assets[].name' 2>/dev/null | grep -c '^Sunward-\(Windows.zip\|Mac.zip\|Linux.tar.gz\)$')" = 3 ]; then new=false; fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "new=$new" >> "$GITHUB_OUTPUT"
-          echo "::notice::Version $v, build: $new"
-      - if: steps.v.outputs.new == 'true'
-        uses: actions/cache@v6
-        with:
-          path: ~/godot
-          key: godot-${{ env.GODOT }}-three
-      - if: steps.v.outputs.new == 'true'
-        name: Get Godot
-        run: |
-          if [ ! -x ~/godot/godot ]; then
-            mkdir -p ~/godot && cd ~/godot
-            base=https://github.com/godotengine/godot/releases/download/$GODOT-stable
-            curl -fsSLo g.zip "$base/Godot_v$GODOT-stable_linux.x86_64.zip"
-            unzip -q g.zip && mv Godot_v*_linux.x86_64 godot && chmod +x godot && rm g.zip
-            curl -fsSLo t.zip "$base/Godot_v$GODOT-stable_export_templates.tpz"
-            unzip -q -j t.zip templates/windows_release_x86_64.exe templates/linux_release.x86_64 templates/macos.zip templates/version.txt -d templates && rm t.zip
-          fi
-          mkdir -p ~/.local/share/godot/export_templates
-          ln -sfn ~/godot/templates ~/.local/share/godot/export_templates/$GODOT.stable
-      - if: steps.v.outputs.new == 'true'
-        name: Build the game
-        run: |
-          rm -rf .godot && mkdir -p build/windows/Sunward build/mac build/linux/Sunward
-          # (Apple's own chips want their textures in another format; only the Mac version carries it)
-          sed -i 's/^\[rendering\]$/[rendering]\n\ntextures\/vram_compression\/import_etc2_astc=true/' project.godot
-          ~/godot/godot --headless --path . --import > import.log 2>&1 || true
-          export_to() { ~/godot/godot --headless --path . --export-release "$1" "$2" 2>&1 | tee -a export.log | grep -v "Storing File" | tail -8; }
-          export_to Windows build/windows/Sunward/Sunward.exe
-          export_to Linux build/linux/Sunward/Sunward.x86_64
-          export_to Mac build/mac/Sunward-Mac.zip
-          big() { test -f "$1" && test "$(stat -c %s "$1")" -gt "$2" || { tail -50 import.log; echo "::error::The export is not complete: $1"; exit 1; }; }
-          big build/windows/Sunward/Sunward.exe 50000000; big build/windows/Sunward/Sunward.pck 300000000
-          big build/linux/Sunward/Sunward.x86_64 50000000; big build/linux/Sunward/Sunward.pck 300000000
-          big build/mac/Sunward-Mac.zip 300000000
-          if grep -q "SCRIPT ERROR\|Parse Error" import.log export.log; then grep -A3 "SCRIPT ERROR\|Parse Error" import.log export.log | head -20; echo "::error::A script has an error"; exit 1; fi
-          papers() { cp CREDITS.txt "export/LICENSE Godot.txt" "$1/" && cp "export/READ ME $2.txt" "$1/READ ME.txt"; }
-          papers build/windows/Sunward Windows; papers build/linux/Sunward Linux; papers build/mac Mac
-          chmod +x build/linux/Sunward/Sunward.x86_64
-          (cd build/windows && zip -q -r -6 Sunward-Windows.zip Sunward)
-          (cd build/linux && tar -czf Sunward-Linux.tar.gz Sunward)
-          (cd build/mac && zip -q -6 Sunward-Mac.zip "READ ME.txt" CREDITS.txt "LICENSE Godot.txt")
-          ls -la build/*/ && df -h . | tail -1
-      - if: steps.v.outputs.new == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows
-          path: build/windows/Sunward-Windows.zip
-          compression-level: 0
-          retention-days: 3
-      - if: steps.v.outputs.new == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: mac
-          path: build/mac/Sunward-Mac.zip
-          compression-level: 0
-          retention-days: 3
-      - if: steps.v.outputs.new == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux
-          path: build/linux/Sunward-Linux.tar.gz
-          compression-level: 0
-          retention-days: 3
-
-  try:
-    needs: build
-    if: needs.build.outputs.new == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: windows, os: windows-latest }
-          - { name: mac, os: macos-latest }
-          - { name: linux, os: ubuntu-latest }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+  look:
+    name: look (mac, again)
+    runs-on: macos-latest
+    timeout-minutes: 50
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.name }}
-      - name: Start it once on Windows (without a window)
-        if: matrix.name == 'windows'
-        shell: pwsh
+          name: mac
+          run-id: 52956290419
+          github-token: ${{ github.token }}
+      - name: Look
         run: |
-          Expand-Archive Sunward-Windows.zip .
-          $log = "$pwd\try.log"
-          $p = Start-Process Sunward\Sunward.exe -ArgumentList "--headless","--quit-after","400","--log-file",$log -PassThru
-          if (-not $p.WaitForExit(240000)) { $p.Kill(); Get-Content $log -Tail 40; throw "It did not close by itself" }
-          Get-Content $log -Tail 40
-          if ($p.ExitCode -ne 0) { throw "It ended with code $($p.ExitCode)" }
-          if (Select-String -Path $log -Pattern "SCRIPT ERROR|Parse Error|Failed to load" -Quiet) { throw "There are errors in the log" }
-      - name: Start it once on a Mac (without a window)
-        if: matrix.name == 'mac'
-        timeout-minutes: 6
-        run: |
-          unzip -q Sunward-Mac.zip && ls -la
-          codesign --verify --deep --strict --verbose=2 Sunward.app
-          lipo -archs Sunward.app/Contents/MacOS/Sunward
-          Sunward.app/Contents/MacOS/Sunward --headless --quit-after 400 --log-file "$PWD/try.log" | tail -40
-          if grep -E "SCRIPT ERROR|Parse Error|Failed to load" try.log; then exit 1; fi
-      - name: Start it once on Linux (without a window)
-        if: matrix.name == 'linux'
-        timeout-minutes: 6
-        run: |
-          tar -xzf Sunward-Linux.tar.gz && ls -la Sunward
-          Sunward/Sunward.x86_64 --headless --quit-after 400 --log-file "$PWD/try.log" | tail -40
-          if grep -E "SCRIPT ERROR|Parse Error|Failed to load" try.log; then exit 1; fi
-
-      - name: Look at it on a Mac
-        if: matrix.name == 'mac'
-        continue-on-error: true
-        timeout-minutes: 32
-        run: |
-          show() { [ -f "$1" ] || return 0; sips -s format jpeg -s formatOptions 60 --resampleWidth 1100 "$1" --out /tmp/x.jpg > /dev/null 2>&1 || convert "$1" -resize 1100x -quality 60 /tmp/x.jpg; echo "PICTURE $2"; base64 < /tmp/x.jpg | tr -d '\n' | fold -w 4000 | sed 's/^/B64 /'; echo; echo "PICTURE END"; }
-          sw_vers; sysctl -n machdep.cpu.brand_string; system_profiler SPDisplaysDataType | head -30
+          set +e
+          show() { [ -f "$1" ] || { echo "no $1"; return 0; }; sips -s format jpeg -s formatOptions 60 --resampleWidth 1100 "$1" --out /tmp/x.jpg > /dev/null 2>&1; echo "PICTURE $2"; base64 < /tmp/x.jpg | tr -d '\n' | fold -w 4000 | sed 's/^/B64 /'; echo; echo "PICTURE END"; }
+          unzip -q Sunward-Mac.zip; system_profiler SPDisplaysDataType | head -20
           A=Sunward.app/Contents/MacOS/Sunward; U="$HOME/Library/Application Support/Godot/app_userdata/Sunward"; mkdir -p "$U"
-          (arch -x86_64 $A --headless --quit-after 100 --log-file "$PWD/intel.log" | tail -5) || echo "no Intel run"
-          $A --windowed --resolution 1280x720 --position 20,40 --log-file "$PWD/a.log" > a.txt 2>&1 & P=$!
-          for i in 1 2 3 4; do sleep 40; screencapture -x "a$i.png" || true; done; kill $P; sleep 3
-          for i in 1 2 3 4; do show "a$i.png" "start$i"; done; tail -60 a.log | cut -c1-300
-          printf '%s\n' aquora "shot aquora" landing keys "planet verdis" "shot verdis" "planet glacia" "shot glacia" > "$U/autotest.txt"
-          $A --windowed --resolution 960x540 --log-file "$PWD/b.log" > b.txt 2>&1 & P=$!
-          for i in $(seq 1 100); do sleep 12; kill -0 $P 2>/dev/null || break; done; kill $P 2>/dev/null; sleep 2
-          ls -la "$U/autotest"; for f in "$U"/autotest/*.png; do show "$f" "$(basename "$f")"; done
-          grep -aE "AUTOTEST|ERROR|error|WARNING|PERF" b.log | cut -c1-300 | head -150
-      - name: Look at it on Linux
-        if: matrix.name == 'linux'
-        continue-on-error: true
-        timeout-minutes: 25
-        run: |
-          show() { [ -f "$1" ] || return 0; sips -s format jpeg -s formatOptions 60 --resampleWidth 1100 "$1" --out /tmp/x.jpg > /dev/null 2>&1 || convert "$1" -resize 1100x -quality 60 /tmp/x.jpg; echo "PICTURE $2"; base64 < /tmp/x.jpg | tr -d '\n' | fold -w 4000 | sed 's/^/B64 /'; echo; echo "PICTURE END"; }
-          sudo apt-get install -y -qq xvfb imagemagick libgl1-mesa-dri libxcursor1 libxinerama1 libxi6 libxrandr2 > /dev/null 2>&1
-          U="$HOME/.local/share/godot/app_userdata/Sunward"; mkdir -p "$U"
-          printf '%s\n' aquora "shot aquora" keys > "$U/autotest.txt"
-          timeout 1200 xvfb-run -a -s "-screen 0 1280x720x24" Sunward/Sunward.x86_64 --audio-driver Dummy --windowed --resolution 960x540 --log-file "$PWD/b.log" > b.txt 2>&1 || true
-          for f in "$U"/autotest/aquora.png; do show "$f" "linux_$(basename "$f")"; done
-          grep -aE "AUTOTEST|ERROR|error" b.log | cut -c1-300 | head -60
+          echo "==== first start"; T0=$(date +%s)
+          $A --verbose --windowed --resolution 1280x720 --log-file "$PWD/a.log" > a.txt 2>&1 & P=$!
+          for i in $(seq 1 60); do sleep 10; [ -f "$U/shader_cache/commissioned.txt" ] && break; kill -0 $P || break; done
+          echo "commissioned after $(($(date +%s)-T0)) s: $(cat "$U/shader_cache/commissioned.txt")"
+          sleep 12; screencapture -x t1.png; show t1.png title; kill $P; wait $P; echo "ended with $?"
+          grep -aiE "opengl|metal|angle|device|vendor|error|shader" a.txt | grep -v SLOW | cut -c1-250 | head -60
+          du -sh "$U/shader_cache"; ls "$U/shader_cache"
+          run() { printf '%s\n' "${@:2}" > "$U/autotest.txt"; T0=$(date +%s); $A --windowed --resolution 960x540 --log-file "$PWD/$1.log" > $1.txt 2>&1 & P=$!
+            for i in $(seq 1 70); do sleep 10; kill -0 $P 2>/dev/null || break; done; kill $P 2>/dev/null; wait $P; echo "==== $1 ended with $? after $(($(date +%s)-T0)) s"
+            grep -aE "AUTOTEST|ERROR|WARNING|PERF|  at:|handle_crash|Crash|signal" $1.txt | cut -c1-260 | head -${L:-70}; }
+          run b aquora "shot aquora" landing keys "planet verdis" "shot verdis" "planet glacia" "shot glacia"
+          tail -20 b.txt | cut -c1-250; ls -la "$U/autotest"
+          for f in aquora verdis glacia door_49 landed; do show "$U/autotest/$f.png" $f; done
+          run c aquora "shot aquora2" perf
+          show "$U/autotest/aquora2.png" aquora2
+          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head; for f in ~/Library/Logs/DiagnosticReports/Sunward*; do [ -f "$f" ] && head -c 6000 "$f"; done
+          exit 0
