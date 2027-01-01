@@ -66,28 +66,28 @@ const SPECIES_STATS := {
 }
 
 
-# The strengths (one per element). "fx" is what the battle does, "v" its value at tier I.
+# The strengths (one per element) that always work. "fx" is what the battle does (ArenaSim), "v" how much.
+# What a creature can do besides, when its dial is full: ArenaSim.POWER
 const STRENGTHS := {
 	"improvise":       {"name": "Improvise",       "fx": "synergy",      "v": 0.08, "desc": "+8% attack for every different element in your team"},
 	"frost_armor":     {"name": "Frost Armor",     "fx": "armor",        "v": 0.25, "desc": "Takes 25% less damage"},
-	"poison":          {"name": "Poison",          "fx": "poison",       "v": 0.60, "desc": "Hits poison: 60% extra damage over 3s"},
-	"healing_waters":  {"name": "Healing Waters",  "fx": "heal_ally",    "v": 1.50, "desc": "Every 3s heals the weakest ally"},
-	"ambush":          {"name": "Ambush",          "fx": "first_strike", "v": 3.0,  "desc": "First attack deals triple damage"},
+	"poison":          {"name": "Poison",          "fx": "poison",       "v": 0.33, "desc": "Hits poison: 33% extra damage over 3 s"},
+	"healing_waters":  {"name": "Healing Waters",  "fx": "heal_ally",    "v": 0.32, "desc": "Every 3 s heals the weakest friend near it"},
+	"ambush":          {"name": "Ambush",          "fx": "first_strike", "v": 2.0,  "desc": "Out of a rest or out of tall grass, its first attack hits twice as hard"},
 	"heavy_shot":      {"name": "Heavy Shot",      "fx": "pierce",       "v": 0.20, "desc": "Ignores armor and deals +20% damage"},
-	"chain_lightning": {"name": "Chain Lightning", "fx": "chain",        "v": 0.50, "desc": "Hits jump to 2 more enemies (50% damage)"},
+	"chain_lightning": {"name": "Chain Lightning", "fx": "chain",        "v": 0.40, "desc": "Hits jump to one more enemy near it (40% damage)"},
 	"sunbeam":         {"name": "Sunbeam",         "fx": "crit",         "v": 0.25, "desc": "25% chance for a double-damage beam"},
-	"radiance":        {"name": "Radiance",        "fx": "burn",         "v": 0.50, "desc": "Hits burn: 50% extra damage over 3s"},
+	"radiance":        {"name": "Radiance",        "fx": "burn",         "v": 0.28, "desc": "Hits burn: 28% extra damage over 3 s"},
 }
 const STRENGTH_CAPS := {"armor": 0.7, "dodge": 0.6, "crit": 0.75, "slow": 0.8}
 
 # ---------------------------------------------------------------- LEVELS, TIERS, ELEMENTS
 const MAX_ELEMENTS := 4
-# The strength of the elements has 3 tiers, depending on the level of the creature
-const TIER_LEVELS := [1, 4, 7]          # tier I from level 1, tier II from 4, tier III from 7
-const TIER_MULT := [1.0, 1.5, 2.0]      # how strong the strengths are in each tier
-const TIER_NAMES := ["I", "II", "III"]
-const LEVEL_STATS := 0.10               # +10% health and attack per level above 1
-const ELEMENT_BONUS := 0.12             # +12% health and attack for every element above 1
+# (Jan 1) THE ELEMENTS DECIDE A BATTLE, the level does not: it makes breeding work (see HYBREEDING)
+const ELEMENT_HP := [1.0, 1.95, 3.1, 4.5]       # health with 1, 2, 3, 4 elements
+const ELEMENT_ATK := [1.0, 1.58, 2.15, 2.7]     # attack
+const STRENGTH_MULT := [1.0, 1.15, 1.3, 1.45]   # how strong each of its strengths is
+const TIER_LEVELS := [1, 4, 7]          # a creature grows at these levels (only how big it is)
 
 # ---------------------------------------------------------------- HYBREEDING (on your ship)
 # (Dec 25) THE REAL GAME takes days: an egg needs hours, the more elements the child has the longer -
@@ -100,7 +100,8 @@ const FUSE_MINUTES := [8.0, 15.0, 25.0, 40.0, 60.0, 90.0, 120.0, 150.0]   # one 
 const FIRST_FUSE_SECONDS := 40.0           # your very first fusion
 const HURRY_MINUTES := 10.0                # one shard (x HURRY_GROWTH per freed planet) saves this much time
 const HURRY_GROWTH := 1.5
-# Hybreeding can fail: then a copy of one parent hatches. Higher levels = better chance.
+# Hybreeding can fail: then a copy of one parent hatches. Higher levels = better chance. That is what
+# levels are for: they do not change how a creature fights.
 const HYBRID_CHANCE_BASE := 0.30          # two level-1 parents
 const HYBRID_CHANCE_PER_LEVEL := 0.07     # + for every level above 1 (both parents counted)
 const HYBRID_CHANCE_MAX := 0.95
@@ -132,25 +133,24 @@ const LEGEND_BONUS := 0.2           # a legend creature (field guide recipe): +2
 const GUIDE_UNLOCK := 0.5           # share of a planet's animals to discover for its legend recipe
 const BREED_MIN_LEVEL := 4          # both parents must be at least this level to breed
 const FREE_REWARD := 15             # shards for freeing planet n: 15 x 2^n
-## How strong the Umbra on each planet are in the real game: like creatures of this level with this
-## many elements (planets 1 .. 8). Below that you will have a hard time there.
-const UMBRA_LEVEL := [1, 2, 4, 5, 6, 7, 8, 9, 10]
-const UMBRA_ELEMENTS := [1.0, 1.0, 1.0, 1.0, 1.4, 1.8, 2.2, 2.6, 3.2]
-## (measured with tools/battle_test.gd: with a team of exactly this strength three of four tries work)
-var umbra_boost: Array = [1.0, 1.1, 1.04, 1.02, 0.92, 1.25, 2.0, 2.1, 2.45]
+## THE UMBRA ARE AS STRONG AS THE BEST TEAM YOU CAN HAVE WHEN YOU COME TO THEM (planets 1 .. 8): so many
+## elements each one wears, and a factor on health and attack (measured with tools/arena_test.gd: a well
+## steered team with the right creatures frees the planet in about seven of ten tries). Whoever has not bred that far has next to no chance.
+const UMBRA_ELS := [1, 1, 2, 2, 3, 3, 4, 4, 4]
+const UMBRA_COUNT := [2, 3, 4, 5]   # of them in combat 1, 2, 3, 4
+var umbra_boost: Array = [0.6, 0.80, 0.42, 1.35, 0.82, 0.63, 0.42, 0.37, 0.46]
+const UMBRA_WAVE := [0.90, 0.96, 1.0, 1.04]
 const LEVEL_PRICE_BASE := 6         # shards to level a creature: 6, 12, 24 ... (doubles per level)
 const FEEDS_PER_LEVEL := 4          # a level takes this many feedings (each costs a part of the price)
 const START_PLACES := 2
-const MAX_PLACES := 8
+const MAX_PLACES := 5            # so many creatures of a side fight at once
 const WIN_ROUNDS := 4           # combats to win to free the planet
 const LIVES := 3                # combats you may lose
 const SHOP_SIZE := 5
 const BENCH_SIZE := 6
 const PREP_TIME := 30.0
 const LOSS_REWARD := 1
-## How strong the Umbra are compared to the team you can afford (combat 1, 2, 3, 4).
-## Below 1.0 = you have the edge if you pick and place well.
-const WAVE_FACTOR := [0.7, 0.8, 0.88, 0.95]
+const ROTATE_PRICE := 1         # battle coins for five other creatures in the shop
 
 const NAMES := ["Rocky", "Zib", "Nova", "Kip", "Vex", "Luma", "Orin", "Tess", "Bix", "Mira", "Juno", "Pax",
 	"Quill", "Rex", "Sola", "Tiko", "Umi", "Vega", "Wren", "Yara", "Zed", "Ari", "Bo", "Cyra", "Dax", "Eli", "Fen"]
@@ -232,14 +232,17 @@ func _ready() -> void:
 func _load_users() -> void:
 	users = []
 	user_id = ""
-	if FileAccess.file_exists(PROFILES_PATH):
-		var data = JSON.parse_string(FileAccess.open(PROFILES_PATH, FileAccess.READ).get_as_text())
-		if typeof(data) == TYPE_DICTIONARY and typeof(data.get("users", [])) == TYPE_ARRAY:
-			for u in data["users"]:
-				if typeof(u) == TYPE_DICTIONARY and u.has("id") and u.has("file"):
-					users.append({"id": str(u["id"]), "name": str(u.get("name", "Player")), "file": str(u["file"]),
-						"created": float(u.get("created", now())), "last": float(u.get("last", 0.0))})
-			user_id = str(data.get("current", ""))
+	var data := SafeFile.read(PROFILES_PATH, func(d: Dictionary) -> bool: return typeof(d.get("users")) == TYPE_ARRAY and not (d["users"] as Array).is_empty())
+	for u in data.get("users", []):
+		if typeof(u) == TYPE_DICTIONARY and u.has("id") and u.has("file"):
+			users.append({"id": str(u["id"]), "name": str(u.get("name", "Player")), "file": str(u["file"]),
+				"created": float(u.get("created", now())), "last": float(u.get("last", 0.0))})
+	user_id = str(data.get("current", ""))
+	# (the list of the players is gone, but not their games)
+	if users.is_empty() and FileAccess.file_exists(PROFILES_PATH):
+		for n in DirAccess.get_files_at("user://"):
+			if n.begins_with("save_p") and n.get_extension() == "json":
+				users.append({"id": n.get_basename().substr(5), "name": "Player %s" % n.get_basename().substr(6), "file": "user://" + n, "created": now(), "last": 0.0})
 	if users.is_empty():
 		# first start with accounts: the existing saved game becomes the first player's
 		users.append({"id": "p1", "name": "Player 1", "file": SAVE_PATH, "created": now(), "last": now()})
@@ -251,9 +254,7 @@ func _load_users() -> void:
 
 
 func _save_users() -> void:
-	var f := FileAccess.open(PROFILES_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify({"current": user_id, "users": users}, "\t"))
+	SafeFile.write(PROFILES_PATH, JSON.stringify({"current": user_id, "users": users}, "\t"), true)
 
 
 func user_by_id(id: String) -> Dictionary:
@@ -272,8 +273,11 @@ func user_summary(id: String) -> Dictionary:
 	var u := user_by_id(id)
 	if u.is_empty() or not FileAccess.file_exists(str(u["file"])):
 		return {"freed": 0, "crew": 0, "coins": 0, "new": true, "done": false}
-	var data = JSON.parse_string(FileAccess.open(str(u["file"]), FileAccess.READ).get_as_text())
-	if typeof(data) != TYPE_DICTIONARY:
+	return _summary(SafeFile.read(str(u["file"]), whole))
+
+
+func _summary(data: Dictionary) -> Dictionary:
+	if data.is_empty():
 		return {"freed": 0, "crew": 0, "coins": 0, "new": true, "done": false}
 	var crew_n := 0
 	var crew = data.get("units", [])
@@ -351,9 +355,7 @@ func delete_user(id: String) -> void:
 	var u := user_by_id(id)
 	if u.is_empty() or id == user_id:
 		return
-	var path := str(u["file"])
-	if FileAccess.file_exists(path):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	SafeFile.erase(str(u["file"]))
 	users.erase(u)
 	_save_users()
 
@@ -381,6 +383,8 @@ func new_game() -> void:
 	planet_dev = {}
 	sun_freed = false
 	online = {}
+	gear = {}
+	trained = false
 	capsule = {"hull": 100.0, "crashed": false, "repair_end": 0.0, "repair_total": 0.0}
 	# (Dec 26: you yourself are no soldier any more - you fly, explore, catch and breed)
 	units.append(make_unit(["pebble"], "Rocky"))
@@ -504,29 +508,16 @@ func level(u: Dictionary) -> int:
 	return int(u.get("lvl", 1))
 
 
-## Tier of the strengths at a level: 1, 2 or 3
-func tier(lvl: int) -> int:
-	var t := 1
-	for i in TIER_LEVELS.size():
-		if lvl >= TIER_LEVELS[i]:
-			t = i + 1
-	return t
-
-
-func tier_name(lvl: int) -> String:
-	return TIER_NAMES[tier(lvl) - 1]
-
-
-## Value of a strength at a level (with caps, e.g. armor never reaches 100%)
-func strength_value(id: String, lvl: int) -> float:
+## Value of a strength in a creature with n elements (with caps, e.g. armor never reaches 100%)
+func strength_value(id: String, n: int) -> float:
 	var d: Dictionary = STRENGTHS[id]
-	var v: float = float(d["v"]) * float(TIER_MULT[tier(lvl) - 1])
+	var v: float = float(d["v"]) * float(STRENGTH_MULT[clampi(n, 1, MAX_ELEMENTS) - 1])
 	if STRENGTH_CAPS.has(d["fx"]):
 		v = minf(v, STRENGTH_CAPS[d["fx"]])
 	return v
 
 
-## Battle stats: average of the elements, more with every level and every extra element
+## Battle stats: average of the elements, much more with every extra element. Its level does not count.
 func unit_stats(u: Dictionary) -> Dictionary:
 	var st := {"hp": 0.0, "atk": 0.0, "range": 0.0, "speed": 0.0, "cd": 0.0}
 	for s in u["species"]:
@@ -535,8 +526,9 @@ func unit_stats(u: Dictionary) -> Dictionary:
 	var n: float = u["species"].size()
 	for k in st:
 		st[k] /= n
-	var m := (1.0 + LEVEL_STATS * (level(u) - 1)) * (1.0 + ELEMENT_BONUS * (n - 1.0))
-	m *= float(u.get("boost", 1.0))   # only the Umbra use this (to make fair waves)
+	st["hp"] *= float(ELEMENT_HP[clampi(int(n), 1, MAX_ELEMENTS) - 1])
+	st["atk"] *= float(ELEMENT_ATK[clampi(int(n), 1, MAX_ELEMENTS) - 1])
+	var m := float(u.get("boost", 1.0))   # only the Umbra use this (to make fair waves)
 	if u.get("legend", false):   # made from a planet's legend recipe (field guide)
 		m *= 1.0 + LEGEND_BONUS
 	st["hp"] *= m
@@ -551,32 +543,32 @@ func unit_value(u: Dictionary) -> float:
 	var st := unit_stats(u)
 	var v := sqrt(st["hp"] * st["atk"] / maxf(0.3, st["cd"]))
 	v *= 1.0 + 0.05 * st["range"]
-	v *= 1.0 + 0.1 * u["strengths"].size() * float(TIER_MULT[tier(level(u)) - 1])
+	v *= 1.0 + 0.1 * u["strengths"].size()
 	return v
 
 
 # ---------------------------------------------------------------- ROUNDS / SHOP
-## Price in the shop: number of elements x tier of their strength
+## Price in the shop: one coin for every element. The level costs nothing.
 func unit_price(u: Dictionary) -> int:
-	return maxi(1, elements(u) * tier(level(u)))
+	return maxi(1, elements(u))
 
 
-## (Dec 25) How much the coins of a battle are worth: strong creatures cost up to 12 coins each, and
-## with the old two coins to begin with nobody could be paid at all. Everything in a battle - the
-## first coins, the rewards, the seats - grows with what your best five creatures cost.
+## How much the coins of a battle are worth: as much as one of your five best creatures costs. So you can
+## always pay two to begin with, and a seat and a creature more for every next combat.
 func coin_scale() -> int:
-	var pool: Array = units.duplicate()
-	pool.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return unit_value(x) > unit_value(y))
+	var pool: Array = units.map(func(u: Dictionary) -> int: return elements(u))
+	pool.sort()
+	pool.reverse()
 	var sum := 0.0
-	var n := mini(5, pool.size())
+	var n := mini(MAX_PLACES, pool.size())
 	for i in n:
-		sum += unit_price(pool[i])
-	return maxi(1, int(round(sum / maxf(1.0, n) / 1.7)))
+		sum += pool[i]
+	return maxi(1, int(round(sum / maxf(1.0, n))))
 
 
-## The coins you start a battle with
+## The coins you start a battle with (one is left for turning the shop over)
 func start_coins() -> int:
-	return START_COINS * coin_scale()
+	return START_COINS * coin_scale() + 1
 
 
 ## A new seat costs as many coins as you already have seats
@@ -586,7 +578,7 @@ func place_cost(places: int) -> int:
 
 ## Coins after a won combat: 3, 4, 5 ... (grows with every win)
 func win_reward(wins_before: int) -> int:
-	return (3 + wins_before) * coin_scale()
+	return (3 + wins_before) * coin_scale() + 1
 
 
 ## A creature that only exists for one battle (Umbra, volunteers). Does not use up ids.
@@ -598,107 +590,150 @@ func temp_unit(species: Array, unit_name: String, lvl: int, id: int) -> Dictiona
 	return u
 
 
-## Volunteers from freed planets (they only fight in this battle)
+## Volunteers (they only fight in this battle). They come from planets whose creatures you have made
+## yourself: nobody fights for somebody who has never been to their world.
 func mercenary(id: int) -> Dictionary:
-	var k := randi_range(0, mini(conquered, SUN - 1))
-	var lvl := randi_range(1, maxi(1, conquered))
-	var u := temp_unit([PLANETS[k]["id"]], NAMES.pick_random(), lvl, id)
+	var known := {}
+	for o: Dictionary in units:
+		for e in o["species"]:
+			if str(e) != "sun":
+				known[str(e)] = true
+	var u := temp_unit([known.keys().pick_random() if not known.is_empty() else "pebble"], NAMES.pick_random(), 1, id)
 	u["merc"] = true
 	return u
 
 
-## The team a sensible player can afford before each combat: start with 2 coins and 2 seats,
-## always buy the strongest creature you can pay for, buy a seat when all seats are full.
-func affordable_teams() -> Array:
-	var pool: Array = units.duplicate()
-	pool.sort_custom(func(x, y): return unit_value(x) > unit_value(y))
-	var team: Array = []
-	var coins := start_coins()
-	var seats := START_PLACES
-	var out := []
-	for stage in WIN_ROUNDS:
-		if stage > 0:
-			coins += win_reward(stage - 1)
-		var changed_any := true
-		while changed_any:
-			changed_any = false
-			if team.size() < seats:
-				for u in pool:
-					if not team.has(u) and unit_price(u) <= coins:
-						coins -= unit_price(u)
-						team.append(u)
-						changed_any = true
-						break
-			elif seats < MAX_PLACES and coins >= place_cost(seats) and team.size() < pool.size():
-				coins -= place_cost(seats)
-				seats += 1
-				changed_any = true
-		out.append(team.duplicate())
+## THE VEILS. The Umbra of a planet wear veils; a veil lets almost nothing through until somebody tears
+## it who carries the element it was made against - the worlds you come from. Which elements these are in
+## the four combats (on the Sun: two in every combat, all eight together). So every planet counts.
+func wave_veils(n: int, stage: int) -> Array:
+	if n <= 1:
+		return []
+	var l: Array = [[n - 1], [n - 2], [maxi(0, n - 3)], [n - 1, n - 2]]
+	if n == SUN:
+		l = [[0, 1], [2, 3], [4, 5], [7, 6]]
+	var out: Array = []
+	for i: int in l[clampi(stage - 1, 0, 3)]:
+		out.append(str(PLANETS[i]["id"]))
 	return out
 
 
-## Umbra wave for combat number `stage` (1, 2, 3 ...) on planet n. They fight with the stolen
-## element of that planet. Every Umbra is matched to one creature of the team you can afford,
-## a bit weaker (WAVE_FACTOR). Returns [unit, Vector2i cell] pairs.
+## Umbra wave for combat number `stage` (1, 2, 3, 4) on planet n: [unit, Vector2i cell] pairs. They wear
+## what they have taken from the animals of the planet, and from those before it.
 func enemy_wave(n: int, stage: int) -> Array:
-	var p: Dictionary = PLANETS[n]
-	var teams := affordable_teams()
-	var mirror: Array = teams[clampi(stage - 1, 0, teams.size() - 1)]
-	var factor: float = WAVE_FACTOR[clampi(stage - 1, 0, WAVE_FACTOR.size() - 1)]
+	var st := clampi(stage - 1, 0, 3)
+	var veils := wave_veils(n, stage)
 	var out := []
-	var used := {}
-	for i in maxi(1, mirror.size()):
-		var target := 40.0
-		var lvl := 1
-		if i < mirror.size():
-			target = unit_value(mirror[i]) * factor
-			lvl = level(mirror[i])
-			if not dev:
-				# the real game: every planet's Umbra have their own strength
-				lvl = int(UMBRA_LEVEL[n])
-				target = maxf(umbra_value(n) * factor * (1.08 if i == 0 else 0.96), target * 0.62)
-		var title := "%s %s" % [ENEMY_NAME, ["Warden", "Raider", "Hunter", "Guard", "Reaver", "Lancer", "Sentinel", "Brute"][i % 8]]
-		# the finale: in the last combat for the Sun the Umbra Overlord itself fights (three phases,
-		# see BattleSim._boss), much stronger than the others
+	var count := int(UMBRA_COUNT[st])
+	var els := int(UMBRA_ELS[n])
+	for i in count:
+		var sp: Array = [PLANETS[n]["id"]]
+		for j in range(1, els):
+			var k := posmod(n - 1 - (j - 1) - i % 2, maxi(1, n))
+			while sp.has(PLANETS[k]["id"]) and sp.size() <= n:
+				k = posmod(k - 1, maxi(1, n))
+			sp.append(PLANETS[k]["id"])
 		var boss := n == SUN and i == 0 and stage >= WIN_ROUNDS
+		var title := "%s %s" % [ENEMY_NAME, ["Warden", "Raider", "Hunter", "Guard", "Reaver"][i % 5]]
 		if boss:
 			title = "Umbra Overlord"
-		var u := temp_unit([p["id"]], title, lvl, -1000 - i)
+		var u := temp_unit(sp, title, [1, 4, 7][clampi(els - 1, 0, 2)], -1000 - i)
 		u["umbra"] = true
-		u["boost"] = clampf(target / unit_value(u), 0.3, 9.0)
+		u["boost"] = float(umbra_boost[n]) * float(UMBRA_WAVE[st])
+		if not veils.is_empty():
+			u["veil"] = veils[i % veils.size()]
+			if boss and veils.size() > 1:
+				u["veil2"] = veils[1]
 		if boss:
 			u["boss"] = true
-			u["boost"] = clampf(u["boost"] * (2.4 if dev else 1.9), 0.5, 18.0)
-		# melee in front (rows 2-3), long range in the back (rows 0-1)
-		var rng: float = unit_stats(u)["range"]
-		var rows := [2, 3] if rng <= 1.5 else [0, 1]
-		var cell := Vector2i(-1, -1)
-		for _try in 40:
-			var ry: int = rows.pick_random()
-			var c := Vector2i(randi_range(0, BOARD_COLS - 1), ry)
-			if not used.has(c):
-				cell = c
-				break
-		if cell.x < 0:
-			for y in 4:
-				for x in BOARD_COLS:
-					if cell.x < 0 and not used.has(Vector2i(x, y)):
-						cell = Vector2i(x, y)
-		used[cell] = true
-		out.append([u, cell])
+			u["boost"] = float(u["boost"]) * 1.5
+		var front := float(ArenaSim.ATTACK[str(PLANETS[n]["id"])]["range"]) < 7.7
+		out.append([u, Vector2i([3, 6, 1, 4, 7][i], (3 if i % 2 == 0 else 2) if front else (2 if i % 2 == 0 else 1))])
 	return out
 
 
-## The fighting value of one Umbra on planet n (a creature of UMBRA_LEVEL with UMBRA_ELEMENTS)
-func umbra_value(n: int) -> float:
-	var sum := 0.0
-	var k := 0
-	for j in mini(n, SUN - 1) + 1:
-		var u := {"species": [PLANETS[j]["id"]], "strengths": [PLANETS[j]["strength"]], "lvl": UMBRA_LEVEL[n]}
-		sum += unit_value(u)
-		k += 1
-	var el := float(UMBRA_ELEMENTS[n]) - 1.0
-	return sum / maxi(k, 1) * (1.0 + ELEMENT_BONUS * el) * (1.0 + 0.08 * el) * float(umbra_boost[n])
+## The training ground on Pebble: a few weak Umbra, as many as you bring
+const TRAINING_SHARDS := 15
+var trained := false                # (the shards for the first win there have been paid)
+
+
+func training_wave(n: int) -> Array:
+	var out: Array = []
+	for i in clampi(n, 2, 4):
+		var u := temp_unit([["pebble", "glacia", "verdis"][i % 3]], "%s Scout" % ENEMY_NAME, 1, -1000 - i)
+		u["umbra"] = true
+		u["boost"] = 0.62 + 0.10 * (coin_scale() - 1)
+		out.append([u, Vector2i([3, 5, 2, 6][i], 3)])
+	return out
+
+
+## How quickly the bots of a planet think (never how strong they are)
+func umbra_skill(n: int) -> float:
+	return clampf(0.60 + 0.055 * n, 0.5, 1.0)
+
+
+# ---------------------------------------------------------------- ARMOUR
+## One piece from every planet (what it does: ArenaSim.GEAR). You learn to make it by carrying
+## GEAR_KINDS different animals of the planet up to the ship, and make it for shards. planet -> the id of
+## the creature that wears it, -1 = it hangs in the ship
+const GEAR_KINDS := 3
+var gear := {}
+
+
+## Different animals of this planet you have had on board
+func gear_kinds(planet_id: String) -> int:
+	var n := 0
+	for k: String in sampled:
+		if k.begins_with(planet_id + ":"):
+			n += 1
+	return n
+
+
+func gear_price(planet_id: String) -> int:
+	return int(round(20.0 * pow(2.0, float(planet_index(planet_id)))))
+
+
+## "" if this piece can be made now, otherwise why not
+func can_make_gear(planet_id: String) -> String:
+	if gear.has(planet_id):
+		return "You have it already"
+	var n := gear_kinds(planet_id)
+	if n < GEAR_KINDS:
+		return "Carry %d different animals of %s up to the ship (%d so far)" % [GEAR_KINDS, planet(planet_index(planet_id))["name"], n]
+	if shards < gear_price(planet_id):
+		return "Not enough shards (%d needed)" % gear_price(planet_id)
+	return ""
+
+
+func make_gear(planet_id: String) -> bool:
+	if can_make_gear(planet_id) != "":
+		return false
+	shards -= gear_price(planet_id)
+	gear[planet_id] = -1
+	Orders.event("gear", {})
+	changed.emit()
+	save_game()
+	return true
+
+
+## The piece a creature wears ("" = none)
+func gear_of(u: Dictionary) -> String:
+	for k: String in gear:
+		if int(gear[k]) == int(u.get("id", -5)) and int(gear[k]) >= 0:
+			return k
+	return ""
+
+
+## Puts a piece on a creature (it takes off what it wore); id -1: back to the wall
+func wear(planet_id: String, id: int) -> void:
+	if not gear.has(planet_id):
+		return
+	for k: String in gear:
+		if int(gear[k]) == id and id >= 0:
+			gear[k] = -1
+	gear[planet_id] = id
+	changed.emit()
+	save_game()
 
 
 ## Shards for freeing planet n
@@ -1052,6 +1087,9 @@ func sell_unit(u: Dictionary) -> void:
 	if can_sell(u) != "":
 		return
 	units = units.filter(func(o): return o["id"] != u["id"])
+	var worn := gear_of(u)
+	if worn != "":
+		gear[worn] = -1
 	breed_charges += SELL_ENERGY
 	Snd.ui("sell", 0.8)
 	changed.emit()
@@ -1814,21 +1852,52 @@ var autotest := false        # the automatic test run (AutoTest): never writes t
 func save_game() -> void:
 	if autotest:
 		return
-	var f := FileAccess.open(save_path, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify({"version": 2, "units": units, "conquered": conquered,
-			"breed_charges": breed_charges, "next_id": next_id, "breeding": breeding, "coins": coins, "gems": gems,
-			"shards": _shards, "infinite_shards": infinite_shards, "shard_rules": SHARD_RULES, "samples": samples, "lab_version": LAB_VERSION, "genmod_job": genmod_job, "sampled": sampled, "mine_kits": mine_kits, "cargo": cargo,
-			"planet_dev": planet_dev, "capsule": capsule, "sun_freed": sun_freed, "pods": pods,
-			"dev": dev, "orders": orders, "fuse_luck": fuse_luck, "first_fusion": first_fusion, "online": online}))
+	if not SafeFile.write(save_path, JSON.stringify(_all()), true):
+		save_failed.emit()
+
+
+signal save_failed
+
+
+func _all() -> Dictionary:
+	return {"version": 2, "units": units, "conquered": conquered,
+		"breed_charges": breed_charges, "next_id": next_id, "breeding": breeding, "coins": coins, "gems": gems,
+		"shards": _shards, "infinite_shards": infinite_shards, "shard_rules": SHARD_RULES, "samples": samples, "lab_version": LAB_VERSION, "genmod_job": genmod_job, "sampled": sampled, "mine_kits": mine_kits, "cargo": cargo,
+		"planet_dev": planet_dev, "capsule": capsule, "sun_freed": sun_freed, "pods": pods,
+		"dev": dev, "orders": orders, "fuse_luck": fuse_luck, "first_fusion": first_fusion, "online": online, "gear": gear, "trained": trained}
+
+
+## Is this a saved game one can go on with?
+func whole(d: Dictionary) -> bool:
+	return int(d.get("version", 0)) in [1, 2] and typeof(d.get("units")) == TYPE_ARRAY and not (d["units"] as Array).is_empty() and d.has("conquered")
+
+
+## Earlier versions of the game being played: [{"path", "time", "freed", "crew", "coins"}], newest first
+func earlier_games() -> Array:
+	var out: Array = []
+	for b: Dictionary in SafeFile.backups(save_path):
+		var d := SafeFile._parse(str(b["path"]))
+		if whole(d):
+			var e := _summary(d)
+			e.merge(b)
+			out.append(e)
+	return out
+
+
+## Goes back to an earlier version (the present one is kept as a backup itself)
+func go_back_to(path: String) -> void:
+	save_game()
+	SafeFile.keep(save_path, true)
+	DirAccess.copy_absolute(ProjectSettings.globalize_path(path), ProjectSettings.globalize_path(save_path))
+	load_game()
+	changed.emit()
+	user_switched.emit()
 
 
 func load_game() -> void:
 	new_game()
-	if not FileAccess.file_exists(save_path):
-		return
-	var data = JSON.parse_string(FileAccess.open(save_path, FileAccess.READ).get_as_text())
-	if typeof(data) != TYPE_DICTIONARY or not (int(data.get("version", 0)) in [1, 2]):
+	var data := SafeFile.read(save_path, whole)
+	if data.is_empty():
 		return
 	units = []
 	for u in data["units"]:
@@ -1866,6 +1935,13 @@ func load_game() -> void:
 	orders = od if typeof(od) == TYPE_DICTIONARY else {}
 	var ol = data.get("online", {})
 	online = ol if typeof(ol) == TYPE_DICTIONARY else {}
+	trained = bool(data.get("trained", false))
+	gear = {}
+	var ge = data.get("gear", {})
+	if typeof(ge) == TYPE_DICTIONARY:
+		for k in ge:
+			if ArenaSim.GEAR.has(str(k)):
+				gear[str(k)] = int(ge[k])
 	fuse_luck = float(data.get("fuse_luck", 0.0))
 	first_fusion = bool(data.get("first_fusion", false))
 	sampled = {}
@@ -1961,6 +2037,7 @@ func load_game() -> void:
 
 func reset_game() -> void:
 	var keep := online           # (a new start is still the same person: the friends stay)
+	SafeFile.keep(save_path, true)
 	new_game()
 	online = keep
 	save_game()

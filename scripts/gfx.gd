@@ -33,9 +33,7 @@ static func sharp() -> bool:
 static func save() -> void:
 	if Game.autotest:
 		return
-	var f := FileAccess.open(FILE, FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify({"mode": mode, "last": last}))
+	SafeFile.write(FILE, JSON.stringify({"mode": mode, "last": last}))
 
 
 static func choose(m: String) -> void:

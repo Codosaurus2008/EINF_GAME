@@ -220,17 +220,17 @@ func _update_frame(delta: float) -> void:
 	var sink := false
 	sneaking = false
 	if controls:
-		fwd = _key(KEY_W) - _key(KEY_S)
-		side = _key(KEY_D) - _key(KEY_A)
-		jump = Input.is_physical_key_pressed(KEY_SPACE)
+		fwd = Prefs.axis("back", "forward")
+		side = Prefs.axis("left", "right")
+		jump = Prefs.held("jump")
 		if water_state == "land":
-			run = Input.is_physical_key_pressed(KEY_SHIFT)
-			sink = Input.is_physical_key_pressed(KEY_C)
+			run = Prefs.held("run")
+			sink = Prefs.held("down")
 			sneaking = (UI.ctrl_held() or sink) and on_ground
 		else:
 			# in the water: Space rises, Shift (or C) sinks, Ctrl swims faster
 			run = UI.ctrl_held()
-			sink = Input.is_physical_key_pressed(KEY_SHIFT) or Input.is_physical_key_pressed(KEY_C)
+			sink = Prefs.held("run") or Prefs.held("down")
 		var turn := _key(KEY_RIGHT) - _key(KEY_LEFT)
 		var tilt := _key(KEY_UP) - _key(KEY_DOWN)
 		if turn != 0.0 or tilt != 0.0:

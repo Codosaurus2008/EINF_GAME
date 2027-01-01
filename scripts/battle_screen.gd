@@ -3,7 +3,8 @@ extends Control
 ## Battle for planet `planet_n`. A battle is several combats (rounds):
 ## 1. Prepare (30 s): buy creatures in the shop below, buy more places, drag them onto your
 ##    half of the hex board. You can already see the enemy wave.
-## 2. Fight: the creatures walk from hex to hex and fight on their own.
+## 2. Fight (Jan 1): in an arena with rocks, crates and tall grass. You steer one of your creatures
+##    yourself, all the others think for themselves (ArenaView, ArenaSim, ArenaBrain).
 ## 3. Win a combat: coins (more after every win). Lose: one life is gone.
 ## Win WIN_ROUNDS combats before your lives run out and the planet is free.
 
@@ -13,7 +14,7 @@ const BENCH_Y := 462.0
 const BENCH_STEP := 62.0              # bench slots are centred under the board
 const SHOP_TOP := 574.0               # (about) the top of the shop, always shown at the bottom
 const CARD_SIZE := Vector2(192, 100)   # every shop card has exactly this size (also "sold" ones)
-const SIDE_W := 132.0                 # width of the coins / seats / lock column of the shop
+const SIDE_W := 156.0                 # width of the coins / seats / lock column of the shop
 
 var main
 var planet_n := 1
@@ -36,30 +37,27 @@ var round_no := 1
 var locked := false
 var timer: float = Game.PREP_TIME
 var result_t := 0.0
-var speed := 1.0
 var owned: Array = []          # creatures bought in this battle
 var board: Dictionary = {}     # unit id -> Vector2i cell
 var bench: Array = []          # BENCH_SIZE slots: unit Dictionary or null
 var shop: Array = []           # SHOP_SIZE slots: unit Dictionary or null (bought)
 var wave: Array = []           # [unit, Vector2i cell] pairs
-var sim: BattleSim = null
-var fx: Array = []
+var sim: ArenaSim = null
+var arena: ArenaView = null
+var stage: ArenaStage = null     # the arena of this combat, built while you prepare
+var plan := 0                    # which one it is
+var replay := false              # this planet is free already: fought for the fight, nothing can be lost
+var lead := -999                 # the creature you steer (unit id)
+var rotated := 0
 var merc_id := -1
-# the 3D presentation: real creatures on the 3D field (BattleActors), 3D effects (BattleFX), and
-# the attack timeline: wind-up -> the shot leaves the weapon -> it lands -> only then the damage
-# shows (number, health bar, flinch, defeat). The combat rules (BattleSim) are not touched.
-static var use_3d := true
+# the 3D presentation: real creatures on the 3D field (BattleActors), 3D effects (BattleFX)
 var actors: BattleActors = null
 var bfx: BattleFX = null
 var shown3d := {}               # unit id -> drawn as a 3D model this frame
-var present: Array = []         # attacks waiting to land: {fire, src, tgt, el, ranged, events, fired, t0}
-var pending := {}               # fighter idx -> damage that has happened but not landed yet
-var death_shown := {}           # fighter idx -> its defeat has been shown
-var pclock := 0.0
-var end_wait := 0.0
 
 # dragging
 var drag_u: Variant = null
+var drag_from := Vector2.ZERO
 var hover_u: Variant = null
 var info_pop: Control = null   # right-click window with the strengths
 
@@ -70,11 +68,14 @@ var coins_l: Label
 var places_l: Label
 var place_b: Button
 var fight_b: Button
-var speed_b: Button
 var lock_b: Button
+var rot_b: Button
+var panels: Array = []           # everything that belongs to the board and not to the fight
 var wave_l: Label
 var detail: VBoxContainer
+var foe_box: VBoxContainer       # right: their veils and the arena of this combat
 var banner_l: Label
+var sign_t := 0.0
 var banner_c := Color.WHITE       # paint of the sign
 var shop_box: HBoxContainer
 var over_box: VBoxContainer
@@ -92,6 +93,7 @@ var base_look := {}
 
 
 func _ready() -> void:
+	replay = duel.is_empty() and planet_n <= Game.conquered
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	stars = Art.make_stars(200, Vector2(1280, 720), 11)
 	field_rng.randomize()
@@ -113,6 +115,7 @@ func _ready() -> void:
 	_new_wave()
 	_refresh()
 	_first_guides()
+	panels.append_array([shop_panel, guide_b])
 
 
 # ================================================================== panels
@@ -129,10 +132,10 @@ func _build_panel() -> void:
 	var trow := HBoxContainer.new()
 	trow.add_theme_constant_override("separation", 8)
 	left.add_child(trow)
-	var tl := UI.label("Battle for %s" % pl["name"] if not _friendly() else ("Friendly fight" if duel["mode"] == "fight" else "Your team for friends"), 18, Color(pl["accent"]).lerp(UI.TEXT, 0.4))
+	var tl := UI.label("Battle for %s" % pl["name"] if not _friendly() else {"fight": "Friendly fight", "station": "Your team for friends", "practice": "Training ground"}[str(duel["mode"])], 18, Color(pl["accent"]).lerp(UI.TEXT, 0.4))
 	tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	trow.add_child(tl)
-	trow.add_child(UI.info_button("A friendly fight", FRIENDLY_INFO, UI.GOLD) if _friendly() else UI.info_button("How a battle works", "A battle is several combats (rounds). Win %d combats before your %d lives are gone and %s is free.\n\n1. Prepare (%d s): buy creatures in the shop, drag them onto your (left, blue) half of the board. The bench in front holds extra creatures - they do not fight.\n2. Fight: the creatures walk and fight on their own. \"Fight now!\" starts early, \"Speed\" makes it faster.\n3. A won combat gives battle coins (more after every win). A lost one costs a life.\n\nMenu: symbols, give up." % [Game.WIN_ROUNDS, Game.LIVES, pl["name"], int(Game.PREP_TIME)], Color(pl["accent"]).lerp(UI.GOLD, 0.5)))
+	trow.add_child(UI.info_button("Training", TRAINING, UI.GOLD) if _training() else UI.info_button("A friendly fight", FRIENDLY_INFO, UI.GOLD) if _friendly() else UI.info_button("How a battle works", HOW % [Game.WIN_ROUNDS, Game.LIVES, pl["name"], int(Game.PREP_TIME)], Color(pl["accent"]).lerp(UI.GOLD, 0.5)))
 	round_l = UI.wrap_label("", 13, UI.TEXT, 280)
 	left.add_child(round_l)
 	timer_l = UI.label("", 20, UI.CYAN)
@@ -143,10 +146,15 @@ func _build_panel() -> void:
 	fight_b = UI.button("Fight now!" if not _stationing() else "Leave them here", UI.GOLD, Vector2(130 if not _stationing() else 206, 38), 16)
 	fight_b.pressed.connect(_start_fight)
 	row.add_child(fight_b)
-	speed_b = UI.button("Speed 1x", UI.CYAN, Vector2(70, 38), 13)
-	speed_b.pressed.connect(_toggle_speed)
-	row.add_child(speed_b)
-	speed_b.visible = not _stationing()
+	var arm_b := UI.button("Armour", UI.CYAN, Vector2(78, 38), 13)
+	arm_b.visible = not _friendly()
+	arm_b.pressed.connect(func() -> void:
+		if phase == "prep":
+			timer = maxf(timer, 20.0)
+			Armoury.open(self, _unit_by_id(_lead_id())).tree_exited.connect(func() -> void:
+				if is_inside_tree():
+					_refresh()))
+	row.add_child(arm_b)
 	var menu_b := UI.button("Menu", UI.GREY.lightened(0.4), Vector2(70, 38), 13)
 	menu_b.pressed.connect(_toggle_menu)
 	row.add_child(menu_b)
@@ -164,8 +172,8 @@ func _build_panel() -> void:
 	var sym := UI.button("Symbols", UI.ORANGE, Vector2(260, 36), 14)
 	sym.pressed.connect(func(): main.show_legend())
 	mv.add_child(sym)
-	var quit := UI.button("Give up" if not _friendly() else "Back to your friends", UI.RED.lerp(UI.GREY, 0.4), Vector2(260, 36), 14)
-	quit.pressed.connect(func(): main.show_map() if not _friendly() else main.show_friends())
+	var quit := UI.button("Give up" if not _friendly() else "Back to the map" if _training() else "Back to your friends", UI.RED.lerp(UI.GREY, 0.4), Vector2(260, 36), 14)
+	quit.pressed.connect(func(): main.show_map() if not _friendly() or _training() else main.show_friends())
 	mv.add_child(quit)
 	# messages (round won / lost ...): top centre
 	# (Dec 22) at the very top, between the panels: lower down it lay on the army names
@@ -198,7 +206,10 @@ func _build_panel() -> void:
 	wave_l = UI.label("", 15, UI.RED.lightened(0.3))
 	wave_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wrow.add_child(wave_l)
-	wrow.add_child(UI.info_button("A friend's team", FRIENDLY_INFO, UI.RED) if _friendly() else UI.info_button("The Umbra wave", "The enemies of this combat stand on the right half of the board: how many there are and their level.\n\nPoint at any creature (yours or theirs) to see it in this panel: name, level, health (HP), attack (ATK), range and its strengths.\n\nRight-click a creature for a window that explains each of its strengths.", UI.RED.lightened(0.2)))
+	wrow.add_child(UI.info_button("The training team", TRAINING, UI.RED) if _training() else UI.info_button("A friend's team", FRIENDLY_INFO, UI.RED) if _friendly() else UI.info_button("The Umbra", "The Umbra of this combat stand on the right half of the board. They are as strong as the best creatures one can have here: the more elements they wear, the stronger.\n\nPoint at a creature (yours or theirs) to see its elements, health and attack. Right-click it for its strengths.", UI.RED.lightened(0.2)))
+	foe_box = VBoxContainer.new()
+	foe_box.add_theme_constant_override("separation", 3)
+	right.add_child(foe_box)
 	detail = VBoxContainer.new()
 	detail.add_theme_constant_override("separation", 2)
 	right.add_child(detail)
@@ -214,6 +225,8 @@ func _build_panel() -> void:
 	side_box = VBoxContainer.new()
 	side_box.add_theme_constant_override("separation", 2)
 	sp.add_child(side_box)
+	panels = [lp, rp, sp, banner_l]
+	lp.resized.connect(func() -> void: sp.position.y = lp.position.y + lp.size.y + 8.0)
 
 
 ## The left panel: team bonuses (from the creatures on the board) and the forecast
@@ -221,6 +234,7 @@ func _update_side() -> void:
 	if side_box == null:
 		return
 	for c in side_box.get_children():
+		side_box.remove_child(c)
 		c.queue_free()
 	var head := HBoxContainer.new()
 	side_box.add_child(head)
@@ -261,6 +275,12 @@ func _update_side() -> void:
 		row.add_child(l)
 	if not almost.is_empty():
 		side_box.add_child(UI.wrap_label("One more of these for a bonus: " + ", ".join(almost), 12, UI.SOFT, 280))
+	for c2 in foe_box.get_children():
+		foe_box.remove_child(c2)
+		c2.queue_free()
+	_side_veils(units)
+	_side_map()
+	(foe_box.get_parent().get_parent() as Control).reset_size.call_deferred()
 	side_box.add_child(HSeparator.new())
 	var fh := HBoxContainer.new()
 	side_box.add_child(fh)
@@ -287,6 +307,59 @@ func _update_side() -> void:
 		grid.add_child(gl)
 
 
+## Which elements tear the veils of this combat, and how many of your creatures on the board can
+func _side_veils(units: Array) -> void:
+	var need := Game.wave_veils(planet_n, wins + 1) if not _friendly() else []
+	if need.is_empty():
+		return
+	var h := HBoxContainer.new()
+	foe_box.add_child(h)
+	var l := UI.label("Their veils", 15, UI.RED.lightened(0.35))
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(l)
+	h.add_child(UI.info_button("The veils", VEILS, UI.RED.lightened(0.2)))
+	for e: String in need:
+		var n := units.filter(func(u: Dictionary) -> bool: return (u["species"] as Array).has(e)).size()
+		var pl: Dictionary = Game.planet(Game.planet_index(e))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		foe_box.add_child(row)
+		row.add_child(UI.strength_icon(str(pl["strength"]), 20.0))
+		var own := Game.units.filter(func(u: Dictionary) -> bool: return (u["species"] as Array).has(e)).size()
+		row.add_child(UI.label("torn by %s: %s" % [pl["name"], "%d of yours" % n if n > 0 else "nobody on the board yet" if own > 0 else "you have nobody!"], 13, UI.GREEN if n > 0 else UI.ORANGE if own > 0 else UI.RED))
+
+
+## The arena of this combat, small: where the rocks, the crates, the grass and the water are
+func _side_map() -> void:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(230, 142)
+	c.mouse_filter = Control.MOUSE_FILTER_PASS
+	c.tooltip_text = "The arena: rocks (dark), crates (brown), tall grass (green), %s (blue). You come from the left." % str(ArenaMap.POOLS.get(str(Game.PLANETS[planet_n]["id"]), "water"))
+	var m := ArenaMap.new()
+	m.setup(plan)
+	c.draw.connect(func() -> void:
+		var k := 9.0
+		c.draw_rect(Rect2(0, 2, ArenaMap.W * k, ArenaMap.H * k), Color(0.86, 0.80, 0.66, 0.16))
+		for y in ArenaMap.H:
+			for x in ArenaMap.W:
+				var col := Color.TRANSPARENT
+				match m.at(Vector2i(x, y)):
+					ArenaMap.WALL:
+						col = Color("#8d8578")
+					ArenaMap.COVER:
+						col = Color("#a87a44")
+					ArenaMap.BUSH:
+						col = Color("#5f8a3c")
+					ArenaMap.POOL:
+						col = Color("#4f8fb4")
+				if col.a > 0.0:
+					c.draw_rect(Rect2(x * k + 0.5, 2 + y * k + 0.5, k - 1.0, k - 1.0), col)
+		for i in 3:
+			c.draw_circle(Vector2(6, 2 + (4 + i * 3.5) * k), 2.5, UI.CYAN)
+			c.draw_circle(Vector2(ArenaMap.W * k - 6, 2 + (4 + i * 3.5) * k), 2.5, UI.RED))
+	foe_box.add_child(c)
+
+
 func _toggle_menu() -> void:
 	menu_box.visible = not menu_box.visible
 
@@ -296,16 +369,22 @@ func _toggle_menu() -> void:
 ## Small info box (right side). Right-click a creature for its strengths.
 func _show_detail(u) -> void:
 	for c in detail.get_children():
+		detail.remove_child(c)
 		c.queue_free()
 	if u == null:
 		return
-	var st := Game.unit_stats(u)
+	var st := ArenaSim.sheet(u)
 	var who := str(duel.get("name", "")) if _friendly() and int(u["id"]) < 0 else "Umbra" if u["id"] < 0 and not u.get("merc", false) else ("volunteer" if u.get("merc", false) else "yours")
 	var nm := UI.label("%s  ·  %s" % [u["name"], who], 14, UI.RED.lightened(0.3) if int(u["id"]) < 0 and not u.get("merc", false) else UI.TEXT)
 	nm.clip_text = true
 	nm.custom_minimum_size = Vector2(230, 0)
 	detail.add_child(nm)
-	detail.add_child(UI.label("Lv %d   HP %d   ATK %d   Range %d" % [Game.level(u), st["hp"], st["atk"], maxi(1, int(round(st["range"])))], 12, UI.GOLD))
+	detail.add_child(UI.label("%d element%s   HP %d   ATK %d   %.0f m" % [Game.elements(u), "" if Game.elements(u) == 1 else "s", int(st["hp"]), int(st["atk"]), st["far"]], 12, UI.GOLD))
+	if str(u.get("veil", "")) != "":
+		detail.add_child(UI.label("Veil: torn by %s" % Game.planet(Game.planet_index(str(u["veil"])))["name"], 12, UI.ORANGE))
+	var gr := Game.gear_of(u) if int(u["id"]) >= 0 else ""
+	if gr != "":
+		detail.add_child(UI.label("wears %s" % ArenaSim.GEAR[gr]["name"], 12, UI.CYAN))
 	detail.add_child(UI.strength_row(u["strengths"], 20.0))
 	var tn: Array = []
 	for tr in u.get("traits", []):
@@ -328,9 +407,12 @@ func _show_strengths(u: Dictionary, at: Vector2) -> void:
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	p.add_child(vb)
 	vb.add_child(UI.label("%s  -  %s" % [u["name"], Game.species_name(u)], 17, UI.ORANGE))
-	vb.add_child(UI.label("Level %d = tier %s: strengths x%.1f" % [Game.level(u), Game.tier_name(Game.level(u)), Game.TIER_MULT[Game.tier(Game.level(u)) - 1]], 13, UI.SOFT))
+	var ne := Game.elements(u)
+	vb.add_child(UI.label("%d element%s: health x%.1f, attack x%.1f" % [ne, "" if ne == 1 else "s", Game.ELEMENT_HP[ne - 1], Game.ELEMENT_ATK[ne - 1]], 13, UI.SOFT))
 	for s in u["strengths"]:
 		vb.add_child(UI.strength_line(s, 34.0, 300.0))
+	for e in u["species"]:
+		vb.add_child(UI.wrap_label("%s: %s" % [ArenaSim.POWER[str(e)]["name"], ArenaSim.POWER[str(e)]["desc"]], 12, UI.CYAN, 330.0))
 	for tr in u.get("traits", []):
 		vb.add_child(UI.label("Trait  %s" % CatchTraits.label(str(tr)), 13, CatchTraits.color(str(tr))))
 	if u.get("legend", false):
@@ -344,11 +426,6 @@ func _close_info() -> void:
 	if info_pop != null:
 		info_pop.queue_free()
 		info_pop = null
-
-
-func _toggle_speed() -> void:
-	speed = 2.0 if speed == 1.0 else (4.0 if speed == 2.0 else 1.0)
-	speed_b.text = "Speed %dx" % int(speed)
 
 
 # ================================================================== shop
@@ -379,22 +456,31 @@ func _build_shop() -> void:
 	coins_l = UI.label("", 16, UI.GOLD)
 	coins_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	crow.add_child(coins_l)
-	crow.add_child(UI.info_button("The shop", "Buy creatures for this battle with battle coins: your own creatures (\"yours\") and volunteers from freed planets. Price = number of elements x tier.\n\nA bought creature goes to a free seat on the board, else to the bench. Seats: how many creatures may fight - \"+Seat\" buys one more.\n\nThe shop shows new creatures every round; the lock keeps the same ones for the next round.\n\nSell: drag one of your creatures onto the shop - you get its price back.", UI.CYAN))
+	crow.add_child(UI.info_button("The shop", "Buy creatures for this battle with battle coins: your own creatures (\"yours\") and volunteers from freed planets. A creature costs one coin for every element it has; its level costs nothing.\n\nA bought creature goes to a free seat on the board, else to the bench. Seats: how many creatures may fight - \"+Seat\" buys one more.\n\nRotate: five other creatures for %d coin. The shop also changes after every combat; the lock keeps it as it is.\n\nSell: drag one of your creatures onto the shop - you get its price back." % Game.ROTATE_PRICE, UI.CYAN))
+	var srow := HBoxContainer.new()
+	srow.add_theme_constant_override("separation", 4)
+	side.add_child(srow)
 	places_l = UI.label("", 13, UI.TEXT)
 	places_l.clip_text = true
-	places_l.custom_minimum_size = Vector2(SIDE_W, 0)
-	side.add_child(places_l)
+	places_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	srow.add_child(places_l)
+	place_b = UI.button("Seat", UI.GREEN, Vector2(84, 30), 12)
+	place_b.clip_text = true
+	place_b.pressed.connect(func() -> void: _buy_place() if not _friendly() else _next_page())
+	srow.add_child(place_b)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
 	side.add_child(row)
-	place_b = UI.button("Seat", UI.GREEN, Vector2(SIDE_W - 40, 30), 12)
-	place_b.clip_text = true
-	place_b.pressed.connect(func() -> void: _buy_place() if not _friendly() else _next_page())
-	row.add_child(place_b)
+	rot_b = UI.button("Rotate  %d" % Game.ROTATE_PRICE, UI.GOLD, Vector2(SIDE_W - 40, 30), 12)
+	rot_b.tooltip_text = "Turn the shop over: five other creatures for %d battle coin" % Game.ROTATE_PRICE
+	rot_b.visible = not _friendly()
+	rot_b.pressed.connect(_rotate)
+	row.add_child(rot_b)
 	lock_b = UI.icon_button("unlock", "Lock the shop: keep these creatures for the next round", UI.CYAN, Vector2(36, 30))
 	lock_b.pressed.connect(_toggle_lock)
 	lock_b.visible = not _friendly()
 	row.add_child(lock_b)
+
 
 ## Keeps the shop centred along the bottom edge (shrinks it back to its contents first)
 func _place_shop() -> void:
@@ -411,24 +497,44 @@ func _toggle_lock() -> void:
 	_refresh()
 
 
-## Your own creatures you have not bought yet, plus volunteers from freed planets
+## Five other creatures for a coin
+func _rotate() -> void:
+	if phase != "prep" or coins < Game.ROTATE_PRICE:
+		return
+	coins -= Game.ROTATE_PRICE
+	rotated += 1
+	locked = false
+	Snd.ui("paper", 0.8)
+	_roll_shop()
+	_refresh()
+
+
+## Your own creatures you have not bought yet. One of them can always tear the veils of this combat (if you
+## have such a creature at all), one is among your best; when there are not enough, volunteers fill up.
 func _roll_shop() -> void:
 	if _friendly():
 		_own_cards()
 		return
-	var pool: Array = []
-	for u in Game.units:
-		if not _is_owned(u):
-			pool.append(u)
-	# the 2 strongest creatures you have not bought are always offered, the rest is random
-	pool.sort_custom(func(x, y): return Game.unit_value(x) > Game.unit_value(y))
-	var rest: Array = pool.slice(2)
-	rest.shuffle()
-	pool = pool.slice(0, 2) + rest
-	var own_count := mini(pool.size(), randi_range(3, 4))
-	shop.clear()
-	for i in own_count:
-		shop.append(pool[i])
+	var before: Array = shop.map(func(u: Variant) -> int: return int(u["id"]) if u != null else -9999)
+	var pool: Array = Game.units.filter(func(u: Dictionary) -> bool: return not _is_owned(u))
+	pool.shuffle()
+	# (what was not in the shop a moment ago comes first)
+	pool.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return not before.has(int(x["id"])) and before.has(int(y["id"])))
+	var need := Game.wave_veils(planet_n, wins + 1)
+	var pick: Array = []
+	for e: String in need:
+		var cand: Array = pool.filter(func(u: Dictionary) -> bool: return (u["species"] as Array).has(e) and not pick.has(u))
+		cand.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return Game.elements(x) > Game.elements(y) if before.has(int(x["id"])) == before.has(int(y["id"])) else before.has(int(y["id"])))
+		if not cand.is_empty() and pick.size() < 2:
+			pick.append(cand[0])
+	var best: Array = pool.filter(func(u: Dictionary) -> bool: return not pick.has(u) and not before.has(int(u["id"])))
+	best.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return Game.unit_value(x) > Game.unit_value(y))
+	if not best.is_empty():
+		pick.append(best[0])
+	for u: Dictionary in pool:
+		if pick.size() < Game.SHOP_SIZE and not pick.has(u):
+			pick.append(u)
+	shop = pick
 	while shop.size() < Game.SHOP_SIZE:
 		shop.append(Game.mercenary(merc_id))
 		merc_id -= 1
@@ -502,7 +608,7 @@ func _build_cards() -> void:
 		nl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		nl.custom_minimum_size = Vector2(text_w, 0)
 		info.add_child(nl)
-		var ll := UI.label("Lv %d%s" % [int(u.get("lvl", 1)), "  ·  yours" if int(u["id"]) >= 0 else ""], 12, UI.INK_RED)
+		var ll := UI.label("%d element%s" % [els.size(), "" if els.size() == 1 else "s"] if int(u["id"]) >= 0 else "volunteer", 12, UI.INK_RED if int(u["id"]) >= 0 else UI.INK_SOFT)
 		info.add_child(ll)
 		# the strength symbols get a fixed strip; many symbols are cut off instead of widening the card
 		var strip := Control.new()
@@ -592,7 +698,7 @@ func _cell_taken(cell: Vector2i) -> bool:
 func _free_cell_for(u: Dictionary) -> Vector2i:
 	var rng: float = Game.unit_stats(u)["range"]
 	var rows: Array = [4, 5, 6, 7] if rng <= 1.5 else [7, 6, 5, 4]
-	var order := [3, 4, 2, 5, 1, 6, 0, 7]
+	var order := [3, 5, 1, 6, 2, 7, 0, 4]
 	for y in rows:
 		for x in order:
 			var c := Vector2i(x, y)
@@ -646,10 +752,8 @@ func _bench_at(p: Vector2) -> int:
 
 
 func _unit_at(p: Vector2) -> Variant:
-	if sim != null and phase != "prep":
-		for f in sim.fighters:
-			if f["alive"] and _bp(f["pos"]).distance_to(p) < S * 0.85 * _k(f["pos"]):
-				return f["u"]
+	if arena != null:
+		return null
 	var cell := _cell_at(p)
 	if cell.x >= 0:
 		for id in board:
@@ -688,74 +792,153 @@ func _new_wave() -> void:
 	field = BattleField.roll(planet_n, field_rng)
 	CrewBank.wish(wave.map(func(w: Array) -> Dictionary: return w[0]))
 	_field_look()
+	_next_arena()
 	if planet_n == Game.SUN and wins + 1 >= Game.WIN_ROUNDS:
 		Snd.music("boss", 2.0)
 		_banner("The last battle: the Umbra Overlord itself!", Retro.ORANGE)
+
+
+## The place of the next combat: built now, while you prepare
+func _next_arena() -> void:
+	plan = absi(planet_n * 2 + (round_no - 1) + (hash(str(duel.get("code", ""))) % 6 if _friendly() else 0)) % ArenaMap.PLANS.size()
+	if stage != null:
+		stage.queue_free()
+	var m := ArenaMap.new()
+	m.setup(plan)
+	stage = ArenaStage.new()
+	stage.position = ArenaView.AT
+	vp.add_child(stage)
+	stage.build(str(Game.PLANETS[planet_n]["id"]), m, planet_n)
+	_battle_meadow(str(Game.PLANETS[planet_n]["id"]), stage, m)
+	if stage.is_inside_tree():
+		stage.warm(board3)
+
+
+## The creature you will steer: the one you clicked, or the strongest on the board
+func _lead_id() -> int:
+	if board.has(lead):
+		return lead
+	var best := -999
+	var v := -1.0
+	for id: int in board:
+		var u: Variant = _unit_by_id(id)
+		if u != null and Game.unit_value(u) > v:
+			v = Game.unit_value(u)
+			best = id
+	return best
 
 
 func _start_fight() -> void:
 	if phase != "prep":
 		return
 	_drop_drag()
-	if _friendly() and board.is_empty():
+	if board.is_empty() and (_friendly() or coins > 0):
 		_banner("Take a creature first", Retro.RED)
+		timer = maxf(timer, 8.0)
 		return
 	if _stationing():
 		_station()
 		return
 	phase = "fight"
-	Snd.ui("round_go", 0.7)
 	var mine := []
+	var first := _lead_id()
 	for id in board:
 		mine.append([_unit_by_id(id), board[id]])
 	if _friendly():
-		_keep_team()
-		_even(mine)
-	sim = BattleSim.new()
-	sim.setup(mine, wave, field)
-	fx.clear()
-	_reset_presentation()
+		if str(duel["mode"]) == "fight":
+			_keep_team()
+			_even(mine)
+	_close_info()
+	for id2: int in board:                     # (nobody stands in two places at once)
+		shown3d.erase(id2)
+	for key in actors.actors:
+		actors.revive(actors.actors[key]["u"])
+	bfx.clear()
+	sim = ArenaSim.new()
+	sim.setup(mine, wave, field, plan, 0.85 if _friendly() else Game.umbra_skill(planet_n), 0.86)
+	stage.map = sim.map                        # (the picture follows what breaks in this combat)
+	arena = ArenaView.new()
+	arena.bs = self
+	arena.sim = sim
+	arena.stage = stage
+	arena.actors = actors
+	arena.bfx = bfx
+	arena.cam = cam3
+	arena.practice = str(duel.get("mode", "")) == "practice"
+	menu_box.visible = false
+	_show_panels(false)
+	board3.visible = false
+	sun3.directional_shadow_max_distance = 46.0
+	# (never so dark that you cannot see who stands there, also at night and in a storm)
+	sun3.light_energy = maxf(sun3.light_energy, 0.62)
+	var lum := maxf(env3.ambient_light_color.srgb_to_linear().get_luminance(), 0.04)
+	env3.ambient_light_energy = maxf(env3.ambient_light_energy, 0.150 / lum)
+	add_child(arena)
+	var n := 0
+	for f in sim.fighters:
+		if f.team == 0 and int(f.u["id"]) == first:
+			n = f.idx
+	arena.begin(n)
+	arena.over.connect(_end_fight)
+	top_layer.move_to_front()
 	_refresh()
 
 
+## Back to the board
+func _leave_arena() -> void:
+	if arena != null:
+		arena.queue_free()
+		arena = null
+	sim = null
+	bfx.clear()
+	for key in actors.actors:
+		actors.revive(actors.actors[key]["u"])
+	board3.visible = true
+	sun3.directional_shadow_max_distance = 70.0
+	_field_look()
+	_show_panels(true)
+	_fit_camera()
+
+
+func _show_panels(on: bool) -> void:
+	for p: Control in panels:
+		if is_instance_valid(p):
+			p.visible = on
+	layer.visible = on
+
+
 func _end_fight() -> void:
+	var won := sim.winner == 0
 	if _friendly():
-		_finish_duel()
+		_leave_arena()
+		_finish_duel(won)
 		return
 	var text := ""
-	if sim.winner == 0:
+	if won:
 		var reward := Game.win_reward(wins)
 		wins += 1
 		Orders.event("combat", {})
 		coins += reward
-		text = "Round won!  +%d coins" % reward
+		text = "Combat won!  +%d coins" % reward
 	else:
 		losses += 1
 		var small := Game.LOSS_REWARD * Game.coin_scale()
 		coins += small
-		text = "Round lost...  one life gone (+%d coin%s)" % [small, "" if small == 1 else "s"]
-	# (those who are still standing cheer)
-	for f: Dictionary in sim.fighters:
-		if f["alive"] and int(f["team"]) == sim.winner and actors != null:
-			actors.act(f["u"], "special")
+		text = "Combat lost: one life gone  (+%d coin%s)" % [small, "" if small == 1 else "s"]
+	_leave_arena()
 	if wins >= Game.WIN_ROUNDS or losses >= Game.LIVES:
 		_finish_battle()
 		return
-	phase = "result"
-	result_t = 2.5
-	Snd.ui("round_win" if sim.winner == 0 else "round_lose", 0.8)
-	_banner(text, SIGN_GREEN if sim.winner == 0 else Retro.RED)
-	_refresh()
+	Snd.ui("round_win" if won else "round_lose", 0.8)
+	_next_round()
+	_banner(text, SIGN_GREEN if won else Retro.RED)
+	sign_t = 4.0
 
 
 func _next_round() -> void:
 	round_no += 1
 	phase = "prep"
 	timer = Game.PREP_TIME
-	_flush_presentation()
-	sim = null
-	fx.clear()
-	_reset_presentation()
 	if locked:
 		_build_cards()
 	else:
@@ -778,9 +961,14 @@ func _finish_battle() -> void:
 	Snd.sting("victory" if victory else "defeat")
 	var freed_before := Game.conquered
 	var reward := Game.battle_reward(planet_n, victory, wins)
+	if replay:
+		reward["coins"] = int(reward["coins"]) / 3
 	Game.add_reward(reward)
 	var lines: Array = []        # progress lines: [text, colour]
-	if victory:
+	if victory and replay:
+		_banner("%s stays free!" % pl["name"], SIGN_GREEN)
+		lines.append(["The Umbra came back and had to go again.", UI.GREEN])
+	elif victory:
 		_banner("%s is free!" % pl["name"], SIGN_GREEN)
 		if planet_n == Game.SUN:
 			Game.conquer(planet_n)
@@ -794,9 +982,12 @@ func _finish_battle() -> void:
 			Game.conquer(planet_n)
 			lines.append(["You can now land on %s: catch its animals and genmod creatures with its element." % pl["name"], UI.GREEN])
 			lines.append(["+%d shards  ·  +1 hybreeding energy" % Game.free_reward(planet_n), UI.PINK])
+	elif replay:
+		_banner("Defeat on %s" % pl["name"], Retro.RED)
+		lines.append(["Your other creatures have driven them off: %s stays free." % pl["name"], UI.SOFT])
 	else:
 		_banner("Defeat on %s" % pl["name"], Retro.RED)
-		lines.append(["Tip: choose your team and placement more carefully, or hybreed stronger creatures.", UI.SOFT])
+		lines.append(["Tip: bring creatures that tear their veils, breed hybrids with more elements, and let your wounds close behind a rock.", UI.SOFT])
 	_show_end_screen(victory, reward, lines, freed_before)
 	_refresh()
 
@@ -853,7 +1044,7 @@ func _show_end_screen(victory: bool, reward: Dictionary, lines: Array, freed_bef
 	root.add_child(end_fx)
 
 	# title and what happened
-	var title := UI.label(("%s IS FREE" % str(pl["name"]).to_upper()) if victory else ("%s stays dark" % pl["name"]), 64, UI.TEXT)
+	var title := UI.label(("%s IS FREE" % str(pl["name"]).to_upper()) if victory else ("%s stays dark" % pl["name"] if not replay else "Not this time"), 64, UI.TEXT)
 	title.add_theme_font_override("font", UI.bold_font())
 	title.add_theme_color_override("font_outline_color", Color(0.01, 0.015, 0.03, 0.9))
 	title.add_theme_constant_override("outline_size", 0 if victory else 14)
@@ -952,7 +1143,7 @@ func _show_end_screen(victory: bool, reward: Dictionary, lines: Array, freed_bef
 	row.add_theme_constant_override("separation", 12)
 	vb.add_child(row)
 	var map_b: Button = UI.primary("Galaxy map", UI.GOLD, Vector2(526, 50), 18) if victory else UI.button("Galaxy map", UI.CYAN, Vector2(168, 48), 17)
-	if victory and planet_n == Game.SUN:
+	if victory and planet_n == Game.SUN and not replay:
 		map_b.text = "The light is back"
 		map_b.pressed.connect(func(): Prologue.play(main, main._map_now, "epilogue"))
 	else:
@@ -1021,19 +1212,20 @@ func _refresh() -> void:
 		hearts += "♥ " if i < Game.LIVES - losses else "♡ "
 	round_l.text = "Round %d   ·   Wins %d / %d   ·   Lives %s" % [round_no, wins, Game.WIN_ROUNDS, hearts.strip_edges()]
 	coins_l.text = str(coins)
-	places_l.text = "Seats %d / %d" % [_board_count(), places]
+	places_l.text = "Seats %d/%d" % [_board_count(), places]
 	var cost := Game.place_cost(places)
 	if places >= Game.MAX_PLACES:
-		place_b.text = "All seats"
+		place_b.text = "All"
 		place_b.disabled = true
 	else:
-		place_b.text = "+Seat  %d" % cost
+		place_b.text = "Seat  %d" % cost
 		place_b.disabled = phase != "prep" or coins < cost
 	fight_b.disabled = phase != "prep"
+	rot_b.disabled = phase != "prep" or coins < Game.ROTATE_PRICE
 	UI.set_icon(lock_b, "lock" if locked else "unlock", UI.GOLD if locked else UI.CYAN)
 	lock_b.tooltip_text = "Shop locked: same creatures next round (click to unlock)" if locked else "Lock the shop: keep these creatures for the next round"
 	if phase != "over":
-		wave_l.text = "Umbra wave %d   ·   %d x Lv %d" % [wins + 1, wave.size(), Game.level(wave[0][0]) if wave.size() > 0 else 1]
+		wave_l.text = "Combat %d  ·  %d Umbra, %d element%s" % [wins + 1, wave.size(), Game.elements(wave[0][0]) if wave.size() > 0 else 1, "" if wave.size() > 0 and Game.elements(wave[0][0]) == 1 else "s"]
 	else:
 		wave_l.text = ""
 	_build_cards()
@@ -1047,30 +1239,14 @@ func _process(delta: float) -> void:
 		"prep" when _friendly():
 			timer_l.text = "Take your time"
 		"prep":
-			timer -= delta
+			if not get_children().any(func(c: Node) -> bool: return c is Armoury):
+				timer -= delta
 			timer_l.text = "Prepare: %d s" % int(ceil(maxf(timer, 0.0)))
 			timer_l.add_theme_color_override("font_color", UI.RED if timer < 8.0 else UI.CYAN)
 			if timer <= 0.0:
 				_start_fight()
 		"fight":
-			timer_l.text = "Fighting... %d s" % int(sim.time)
-			var left := delta * speed
-			while left > 0.0 and sim.winner == -1:
-				var dt: float = minf(left, 0.05)
-				sim.step(dt)
-				left -= dt
-			_take_events()
-			if sim.winner != -1:
-				# the last blows still fly: the round ends when they have landed (at most 1.5 s)
-				end_wait += delta
-				if present.is_empty() or end_wait > 1.5 or not use_3d:
-					_flush_presentation()
-					_end_fight()
-		"result":
-			result_t -= delta
-			timer_l.text = "Next round..."
-			if result_t <= 0.0:
-				_next_round()
+			timer_l.text = ""
 		"over":
 			timer_l.text = ""
 			end_t += delta
@@ -1081,12 +1257,11 @@ func _process(delta: float) -> void:
 		if u != null and (hover_u == null or u["id"] != hover_u["id"]):
 			hover_u = u
 			_show_detail(u)
-	for e in fx:
-		e["life"] -= delta
-	fx = fx.filter(func(e): return e["life"] > 0.0)
-	if use_3d:
-		_run_presentation(delta)
-		_update_actors(delta)
+	if sign_t > 0.0:
+		sign_t -= delta
+		if sign_t <= 0.0 and phase == "prep":
+			banner_l.text = ""
+	_update_actors(delta)
 	layer.queue_redraw()
 	top_layer.queue_redraw()
 
@@ -1113,8 +1288,11 @@ func _gui_input(event: InputEvent) -> void:
 		var u: Variant = _unit_at(mb.position)
 		if u != null and _is_owned(u):
 			drag_u = u
+			drag_from = mb.position
 			Snd.ui("pick", 0.7)
 	elif drag_u != null:
+		if board.has(drag_u["id"]) and drag_from.distance_to(mb.position) < 8.0:
+			lead = int(drag_u["id"])          # (only clicked: this is the one you steer)
 		_drop(mb.position)
 
 
@@ -1174,37 +1352,12 @@ func _drop(p: Vector2) -> void:
 		_refresh()
 
 
-## Turns simulation events into short visual effects
-func _take_events() -> void:
-	if use_3d:
-		_take_events_3d()
-		return
-	for e in sim.events:
-		var v: Dictionary = e.duplicate()
-		if e["type"] == "phase":
-			_banner(str(e["text"]), Retro.ORANGE)
-			continue
-		match e["type"]:
-			"shot", "zap":
-				v["life"] = 0.18
-			"dmg", "heal", "text":
-				v["life"] = 0.8
-				v["off"] = Vector2(randf_range(-10, 10), 0)
-			_:
-				v["life"] = 0.45
-		v["max"] = v["life"]
-		fx.append(v)
-	sim.events.clear()
-	if fx.size() > 160:
-		fx = fx.slice(fx.size() - 160)
-
-
 # ================================================================== drawing (over the 3D view)
 func _draw_layer() -> void:
 	var font := UI.font()
 	var ec := _cell_px(Vector2i(0, 1))
 	if banner_l.text == "":
-		_text(font, ec + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, 1)))), "the Umbra" if not _friendly() else ("" if _stationing() else str(duel["name"]) + "'s team"), 200, 14, Color(UI.RED).lightened(0.3))
+		_text(font, ec + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, 1)))), "the Umbra" if not _friendly() else ("" if _stationing() else "training team" if _training() else str(duel["name"]) + "'s team"), 200, 14, Color(UI.RED).lightened(0.3))
 	var mc := _cell_px(Vector2i(0, Game.BOARD_ROWS - 2))
 	if banner_l.text == "":
 		_text(font, mc + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, Game.BOARD_ROWS - 2)))), "your crew", 200, 14, Color(UI.CYAN).lightened(0.3))
@@ -1223,15 +1376,19 @@ func _draw_layer() -> void:
 		_text(font, b0 + Vector2(-210, -8), "BENCH", 150, 15, UI.SOFT, HORIZONTAL_ALIGNMENT_RIGHT)
 		_text(font, b0 + Vector2(-210, 10), "does not fight", 150, 11, Color(UI.SOFT, 0.8), HORIZONTAL_ALIGNMENT_RIGHT)
 
-	if phase == "prep" or sim == null:
-		_draw_prep()
-	else:
-		_draw_fight(font)
+	_draw_prep()
 	for i in bench.size():
 		var u: Variant = bench[i]
 		if u != null and (drag_u == null or drag_u["id"] != u["id"]) and not shown3d.has(u["id"]):
 			_unit_on(u, _bench_px(i), _scale_w(_bench_world(i)) / S, 0, 1.0)
-	_draw_fx(font)
+	# the one you will steer
+	var li := _lead_id()
+	if phase == "prep" and board.has(li) and (drag_u == null or int(drag_u["id"]) != li) and not _stationing():
+		var lw := _world(Hex.center(board[li]))
+		var lu: Variant = _unit_by_id(li)
+		var lp := _proj(lw + Vector3(0, actors.top(lu) if lu != null else 1.6, 0)) + Vector2(0, -10.0 + sin(t * 3.5) * 3.0)
+		layer.draw_colored_polygon(PackedVector2Array([lp, lp + Vector2(-9, -13), lp + Vector2(9, -13)]), UI.GOLD)
+		_text(font, lp + Vector2(-60, -18), "you", 120, 15, UI.GOLD)
 
 
 ## Above the panels: the creature you drag (over the shop: it is sold when you drop it)
@@ -1258,7 +1415,7 @@ func _text(font: Font, at: Vector2, txt: String, width: float, size: int, col: C
 ## A creature standing on the floor at screen point `foot`, k = its size factor there
 func _unit_on(u: Dictionary, foot: Vector2, k: float, team: int, facing: float, pose := "") -> float:
 	var r := _radius(u) * k
-	Art.draw_unit(layer, u, foot - Vector2(0, r * 0.95), r, team, t, facing, pose, true, use_3d and actors != null)
+	Art.draw_unit(layer, u, foot - Vector2(0, r * 0.95), r, team, t, facing, pose, true, actors != null)
 	return r
 
 
@@ -1284,110 +1441,6 @@ func _draw_prep() -> void:
 		if shown3d.has(it[0]["id"]):
 			continue
 		_unit_on(it[0], _cell_px(cell), _k(Hex.center(cell)), int(it[2]), float(it[3]))
-
-
-func _draw_fight(font: Font) -> void:
-	var list: Array = sim.fighters.duplicate()
-	list.sort_custom(func(a, b): return a["pos"].x < b["pos"].x)
-	for f in list:
-		if shown3d.has(f["u"]["id"]):
-			if f["alive"] or not death_shown.get(int(f["idx"]), false):
-				_bar3(f)
-			continue
-		if not f["alive"]:
-			continue
-		var k := _k(f["pos"])
-		# (looking left or right on the screen: towards its target, else towards the enemy side)
-		var facing := 1.0 if f["team"] == 0 else -1.0
-		if f["target"] >= 0:
-			var tx: float = _px(sim.fighters[f["target"]]["pos"]).x
-			if absf(tx - _px(f["pos"]).x) > 2.0:
-				facing = signf(tx - _px(f["pos"]).x)
-		var foot := _px(f["pos"])
-		if f["lunge"] > 0.0 and f["target"] >= 0:
-			var tgt: Dictionary = sim.fighters[f["target"]]
-			foot += (_px(tgt["pos"]) - foot).normalized() * 6.0 * k
-		var pose := "idle"
-		if f["lunge"] > 0.0:
-			pose = "attack"
-		elif f["flash"] > 0.0:
-			pose = "hurt"
-		elif f["moving"]:
-			pose = "walk"
-		var r := _unit_on(f["u"], foot, k, f["team"], facing, pose)
-		var p := foot - Vector2(0, r * 0.95)
-		if f["flash"] > 0.0:
-			layer.draw_circle(p, r, Color(1, 1, 1, 0.45))
-		if f["slow_t"] > 0.0:
-			layer.draw_arc(p, r + 3, 0, TAU, 24, Color("#9fdcff", 0.8), 2.0, true)
-		if f["root_t"] > 0.0:
-			layer.draw_arc(p + Vector2(0, r * 0.8), r * 0.9, 0, PI, 12, Color("#3fae5a"), 3.0, true)
-		if not f["dots"].is_empty():
-			layer.draw_circle(p + Vector2(r * 0.8, -r * 0.8), 4.0, Color("#9dff6b") if f["dots"][0]["kind"] == "poison" else Color("#ff9a2e"))
-		var w := r * 2.0
-		var y := p.y - r - 10
-		layer.draw_rect(Rect2(p.x - w / 2, y, w, 5), Color(0, 0, 0, 0.6))
-		layer.draw_rect(Rect2(p.x - w / 2, y, w * clampf(f["hp"] / f["max_hp"], 0.0, 1.0), 5), UI.GREEN if f["team"] == 0 else UI.RED)
-		if f["shield"] > 0.0:
-			layer.draw_rect(Rect2(p.x - w / 2, y - 4, w * clampf(f["shield"] / f["max_hp"], 0.0, 1.0), 3), Color("#c9c3ff"))
-
-
-## Point at a creature's body (above its tile) for shots and numbers
-func _bp(pos: Vector2) -> Vector2:
-	if use_3d and actors != null:
-		return _proj(_world(pos) + Vector3(0, BattleActors.H_BASE * 1.05, 0))
-	return _px(pos) - Vector2(0, S * 0.9 * _k(pos))
-
-
-func _draw_fx(font: Font) -> void:
-	for e in fx:
-		var k: float = e["life"] / e["max"]
-		if use_3d and e["type"] in ["shot", "zap", "burst", "death", "blink"]:
-			continue                     # shown in 3D (BattleFX)
-		match e["type"]:
-			"shot":
-				var a := _bp(e["from"])
-				var b := _bp(e["to"])
-				var col: Color = Game.PLANETS[Game.planet_index(e["species"][e["species"].size() - 1])]["accent"]
-				if e["ranged"]:
-					var p := a.lerp(b, 1.0 - k)
-					layer.draw_line(a.lerp(b, maxf(0.0, 0.8 - k)), p, Color(col, 0.7), 3.0, true)
-					layer.draw_circle(p, 5.0, col)
-				else:
-					layer.draw_arc(b, 14.0 * (1.0 - k) + 6.0, 0, TAU, 16, Color(1, 1, 1, k), 3.0, true)
-			"zap":
-				var a := _bp(e["from"])
-				var b := _bp(e["to"])
-				var mid := a.lerp(b, 0.5) + Vector2(randf_range(-8, 8), randf_range(-8, 8))
-				layer.draw_polyline(PackedVector2Array([a, mid, b]), Color("#fff36b", k), 3.0, true)
-			"burst":
-				# a ring on the floor (flattened by the view)
-				var c := _px(e["pos"])
-				var rr: float = float(e["radius"]) * S * _k(e["pos"]) * (1.0 - k * 0.6)
-				layer.draw_set_transform(c, 0.0, Vector2(1.0, 0.55))
-				layer.draw_arc(Vector2.ZERO, rr, 0, TAU, 32, Color(e["color"], k), 4.0, true)
-				layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-			"death":
-				layer.draw_circle(_bp(e["pos"]), (26.0 * (1.0 - k) + 4.0) * _k(e["pos"]), Color(1, 1, 1, k * 0.6))
-			"blink":
-				layer.draw_line(_bp(e["from"]), _bp(e["to"]), Color(1, 1, 0.8, k), 4.0, true)
-			"dmg", "heal", "text":
-				var off: Vector2 = e["off"]
-				var p: Vector2 = _bp(e["pos"]) + off + Vector2(0, -30 - (1.0 - k) * 26)
-				var txt: String
-				var col := Color.WHITE
-				if e["type"] == "dmg":
-					txt = "%d" % maxi(1, int(round(e["amount"])))
-					col = UI.GOLD if e["crit"] else Color.WHITE
-				elif e["type"] == "heal":
-					txt = "+%d" % int(round(e["amount"]))
-					col = UI.GREEN
-				else:
-					txt = e["text"]
-					col = e["color"]
-				var fsize := 18 if e["type"] == "dmg" and e["crit"] else 14
-				layer.draw_string_outline(font, p - Vector2(40, 0), txt, HORIZONTAL_ALIGNMENT_CENTER, 80, fsize, 5, Color(0, 0, 0, k))
-				layer.draw_string(font, p - Vector2(40, 0), txt, HORIZONTAL_ALIGNMENT_CENTER, 80, fsize, Color(col, k))
 
 
 # ================================================================== the 3D battlefield
@@ -1607,9 +1660,10 @@ static func _soil_of(pid: String, steep: Color) -> Color:
 
 
 ## Real grass and flowers of the planet around the arena, thick at its foot and to the sides
-func _battle_meadow(pid: String) -> void:
+func _battle_meadow(pid: String, where: Node3D = null, m: ArenaMap = null) -> void:
 	if not Meadow.KIND.has(pid):
 		return
+	var into: Node = vp if where == null else where
 	var conf: Dictionary = Meadow.KIND[pid]
 	ExploreShaders.ensure_globals()
 	var rng := RandomNumberGenerator.new()
@@ -1634,12 +1688,22 @@ func _battle_meadow(pid: String) -> void:
 	for f in fl:
 		fbuf.append(PackedFloat32Array())
 	var half := Vector2(9.2, bench_z)
-	for i in 5200:
+	if m != null:
+		half = Vector2(ArenaMap.W, ArenaMap.H) * ArenaMap.TILE * 0.5
+	var y0 := -ARENA_H if m == null else 0.0
+	for i in 5200 if m == null else 9500:
 		var p := Vector2(rng.randf_range(-34.0, 34.0), rng.randf_range(-34.0, 24.0))
-		# never on the arena or the bench
-		if absf(p.x) < half.x + 1.6 and p.y > -half.y - 1.2 and p.y < half.y + 2.6:
-			continue
+		if m != null:
+			p = Vector2(rng.randf_range(-27.0, 27.0), rng.randf_range(-20.0, 17.0))
 		var d := maxf(absf(p.x) - half.x, absf(p.y) - half.y)
+		if m == null:
+			# never on the arena or the bench
+			if absf(p.x) < half.x + 1.6 and p.y > -half.y - 1.2 and p.y < half.y + 2.6:
+				continue
+		elif d < 0.0:
+			# between the rocks: short and thin, so that one can see who stands there
+			if conf.get("bare", false) or m.kind(p) != ArenaMap.FREE or m.kind(p + Vector2(0.25, 0.25)) == ArenaMap.POOL or m.kind(p - Vector2(0.25, 0.25)) == ArenaMap.POOL or rng.randf() < 0.45:
+				continue
 		if rng.randf() > exp(-maxf(d, 0.0) * 0.045):
 			continue
 		var grown := patch.get_noise_2dv(p) * 0.75 + 0.5 >= 1.0 - cover - 0.05
@@ -1648,34 +1712,36 @@ func _battle_meadow(pid: String) -> void:
 		var a := rng.randf() * TAU
 		var tone := clampf(patch.get_noise_2dv(p * 2.3 + Vector2(40, 9)) * 0.9 + 0.5, 0.0, 1.0)
 		var c := deep.lerp(light, tone).lerp(dry, maxf(0.0, patch.get_noise_2dv(p * 1.4 + Vector2(7, 70))) * 0.8)
-		var b: PackedFloat32Array = bufs[i % 3]
+		# (in the arena every kind of tuft has its own third of the field: what you do not see is not drawn)
+		var bi := i % 3 if m == null else clampi(int((p.x + 27.0) / 18.0), 0, 2)
+		var b: PackedFloat32Array = bufs[bi]
 		if grown:
-			b.append_array(PackedFloat32Array([cos(a), 0, sin(a), p.x, 0, 1, 0, -ARENA_H, -sin(a), 0, cos(a), p.y, c.r, c.g, c.b, rng.randf_range(0.7, 1.15)]))
-			bufs[i % 3] = b
+			b.append_array(PackedFloat32Array([cos(a), 0, sin(a), p.x, 0, 1, 0, y0, -sin(a), 0, cos(a), p.y, c.r, c.g, c.b, rng.randf_range(0.7, 1.15) * (0.55 if m != null and d < 0.0 else 1.0)]))
+			bufs[bi] = b
 		if not grown or rng.randf() < (0.22 if nd.is_empty() else 0.05):
 			var q := int(clampf((patch.get_noise_2dv(p * 0.8 + Vector2(90, 5)) * 0.8 + 0.5) * fl.size(), 0, fl.size() - 1))
 			var s := rng.randf_range(1.0, 1.5) * (1.0 if nd.is_empty() else 1.7)
 			var fc: Color = Color(fl[q][1]).srgb_to_linear()
 			var fb: PackedFloat32Array = fbuf[q]
-			fb.append_array(PackedFloat32Array([cos(a) * s, 0, sin(a) * s, p.x + 0.15, 0, s, 0, -ARENA_H, -sin(a) * s, 0, cos(a) * s, p.y + 0.1, 1, 1, 1, 1, fc.r, fc.g, fc.b, 1.0]))
+			fb.append_array(PackedFloat32Array([cos(a) * s, 0, sin(a) * s, p.x + 0.15, 0, s, 0, y0, -sin(a) * s, 0, cos(a) * s, p.y + 0.1, 1, 1, 1, 1, fc.r, fc.g, fc.b, 1.0]))
 			fbuf[q] = fb
 	for i in 3:
 		var tm := Meadow.tuft_mesh(rng, 14, 2)
 		tm.surface_set_material(0, mat)
-		_field_mm(tm, bufs[i], 16)
+		_field_mm(tm, bufs[i], 16, into)
 	for q in fl.size():
 		if Minerals.KINDS.has(str(fl[q][0])):
 			var kd := str(fl[q][0])
 			var cm := Minerals.make(rng, kd, false, float(Meadow.SMALL.get(kd, 0.0)))
 			cm.surface_set_material(0, Minerals.material(kd, 400.0, Color.WHITE, false, 1.0 + float(fl[q][4]) * 8.0, minf(float(fl[q][4]), 1.0)))
-			_field_mm(cm, fbuf[q], 20)
+			_field_mm(cm, fbuf[q], 20, into)
 			continue
 		var fm := Blossom.make(rng, str(fl[q][0]), Color(fl[q][2]), true)
 		fm.surface_set_material(0, ExploreShaders.material("flower", {"reach": 400.0, "glow": float(fl[q][4]), "centre": down}))
-		_field_mm(fm, fbuf[q], 20)
+		_field_mm(fm, fbuf[q], 20, into)
 
 
-func _field_mm(m: Mesh, buf: PackedFloat32Array, per: int) -> void:
+func _field_mm(m: Mesh, buf: PackedFloat32Array, per: int, into: Node) -> void:
 	if buf.is_empty():
 		return
 	var mm := MultiMesh.new()
@@ -1688,7 +1754,7 @@ func _field_mm(m: Mesh, buf: PackedFloat32Array, per: int) -> void:
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = mm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	vp.add_child(mi)
+	into.add_child(mi)
 
 
 ## Moves the camera back along its angle until the board and the bench fit between the menus
@@ -1796,220 +1862,23 @@ func _light_cell(c: Vector2i) -> void:
 
 
 # ================================================================== the 3D presentation
-## The fighter's unit, or null
-func _fu(idx: int) -> Variant:
-	if sim == null or idx < 0 or idx >= sim.fighters.size():
-		return null
-	return sim.fighters[idx]["u"]
-
-
-## A creature's chest on the field (world), for shots and impacts
-func _chest_w(idx: int) -> Vector3:
-	var f: Dictionary = sim.fighters[idx]
-	var u: Dictionary = f["u"]
-	return _world(f["pos"]) + Vector3(0, actors.chest(u) if actors else 0.7, 0)
-
-
-func _reset_presentation() -> void:
-	present.clear()
-	pending.clear()
-	death_shown.clear()
-	end_wait = 0.0
-	if bfx:
-		bfx.clear()
-	if actors:
-		for key in actors.actors:
-			actors.revive(actors.actors[key]["u"])
-
-
-## Everything still waiting is shown at once (round over)
-func _flush_presentation() -> void:
-	for g: Dictionary in present:
-		_land(g)
-	present.clear()
-
-
-## The sim's events of this frame, grouped by attack: everything that follows a "shot" (damage,
-## dodges, splash, chain lightning, a defeat, a heal on kill) belongs to that attack and is shown
-## when it lands. Other events (poison / burn ticks, regeneration heals, blink) show at once.
-func _take_events_3d() -> void:
-	var group: Variant = null
-	for e: Dictionary in sim.events:
-		if e["type"] == "shot":
-			var src := int(e.get("src", -1))
-			var su: Variant = _fu(src)
-			var el := CreatureGear.weapon_element(su["species"]) if su != null else "pebble"
-			group = {"fire": pclock + CreatureModel.HIT_T / maxf(speed, 1.0), "src": src, "tgt": int(e.get("tgt", -1)),
-				"el": el, "ranged": bool(e["ranged"]), "events": [], "fired": false}
-			present.append(group)
-			if su != null and actors:
-				actors.act(su, "attack")
-			continue
-		if group != null:
-			(group["events"] as Array).append(e)
-			if e["type"] == "dmg":
-				var ix := int(e.get("idx", -1))
-				pending[ix] = float(pending.get(ix, 0.0)) + float(e["amount"])
-			continue
-		_show_event(e)
-	sim.events.clear()
-
-
-## Attacks whose moment has come: the shot leaves the weapon (or the blow lands)
-func _run_presentation(delta: float) -> void:
-	pclock += delta
-	if sim == null:
-		return
-	for g: Dictionary in present.duplicate():
-		if bool(g["fired"]) or pclock < float(g["fire"]):
-			continue
-		g["fired"] = true
-		var src := int(g["src"])
-		var tgt := int(g["tgt"])
-		if tgt < 0:
-			_land(g)
-			present.erase(g)
-			continue
-		var to := _chest_w(tgt)
-		if bool(g["ranged"]):
-			var su: Variant = _fu(src)
-			var from: Vector3 = actors.muzzle(su) if su != null and actors.shows(su) else _chest_w(src)
-			Snd.ui(str(SHOT_SOUND.get(str(g["el"]), "shot_arrow")), 0.55, randf_range(0.92, 1.1))
-			bfx.shot(str(g["el"]), from, to, func():
-				_land(g)
-				present.erase(g))
-		else:
-			# a melee blow: it lands now, at the target
-			bfx.impact(str(g["el"]), to, true)
-			_land(g)
-			present.erase(g)
-
-
-const SHOT_SOUND := {"pebble": "shot_arrow", "glacia": "shot_ice", "mycelia": "shot_spore", "aquora": "shot_water", "verdis": "shot_arrow",
-	"ferrum": "shot_heavy", "voltara": "shot_spark", "solara": "shot_beam", "sun": "shot_beam"}
-
-
-## The attack lands: its damage, dodge, splash, lightning, defeat ... are shown now
-func _land(g: Dictionary) -> void:
-	if bool(g.get("landed", false)):
-		return
-	g["landed"] = true
-	for e: Dictionary in g["events"]:
-		if e["type"] == "dmg":
-			var ix := int(e.get("idx", -1))
-			pending[ix] = maxf(0.0, float(pending.get(ix, 0.0)) - float(e["amount"]))
-		_show_event(e)
-
-
-## One event made visible: a number, a flinch, a defeat, a ring, lightning
-func _show_event(e: Dictionary) -> void:
-	var v: Dictionary = e.duplicate()
-	match str(e["type"]):
-		"phase":
-			_banner(str(e["text"]), Retro.ORANGE)
-			for f: Dictionary in sim.fighters:       # (the overlord rears up)
-				if f["u"].get("boss", false) and actors != null:
-					actors.act(f["u"], "special")
-			return
-		"dmg":
-			var u: Variant = _fu(int(e.get("idx", -1)))
-			if u != null and actors and not bool(e.get("indirect", false)):
-				actors.act(u, "hurt")
-				Snd.ui("hit", 0.42, randf_range(0.9, 1.12))
-			v["life"] = 0.8
-			v["off"] = Vector2(randf_range(-10, 10), 0)
-		"heal":
-			v["life"] = 0.8
-			v["off"] = Vector2(randf_range(-10, 10), 0)
-			if bfx and sim != null and int(e.get("idx", -1)) >= 0:
-				var hw := _world(sim.fighters[int(e["idx"])]["pos"])
-				bfx.heal(hw + Vector3(0, 0.1, 0))
-				Snd.ui("heal", 0.3)
-		"text":
-			v["life"] = 0.8
-			v["off"] = Vector2(randf_range(-10, 10), 0)
-		"death":
-			var ix := int(e.get("idx", -1))
-			death_shown[ix] = true
-			var u2: Variant = _fu(ix)
-			if u2 != null and actors:
-				actors.defeat(u2)
-				Snd.ui("die", 0.6)
-				bfx.death(CreatureGear.weapon_element(u2["species"]), _chest_w(ix))
-			return
-		"burst":
-			if bfx:
-				var bw := _world(e["pos"])
-				bfx.ring(bw + Vector3(0, 0.08, 0), float(e["radius"]) * 1.0, Color(e["color"]))
-				bfx.impact("glacia" if Color(e["color"]).b > 0.9 else "mycelia", bw + Vector3(0, 0.6, 0), true)
-			return
-		"zap":
-			if bfx:
-				var a := int(e.get("a", -1))
-				var b := int(e.get("b", -1))
-				if a >= 0 and b >= 0:
-					bfx.arc(_chest_w(a), _chest_w(b))
-			return
-		"blink":
-			if bfx:
-				bfx.flash("voltara", _world(e["from"]) + Vector3(0, 0.7, 0), 1.2)
-				bfx.flash("voltara", _world(e["to"]) + Vector3(0, 0.7, 0), 1.2)
-			return
-		_:
-			v["life"] = 0.45
-	v["max"] = v["life"]
-	fx.append(v)
-	if fx.size() > 160:
-		fx = fx.slice(fx.size() - 160)
-
-
-## Health a fighter shows: blows still flying have not hurt it yet
-func _shown_hp(f: Dictionary) -> float:
-	return clampf(float(f["hp"]) + float(pending.get(int(f["idx"]), 0.0)), 0.0, float(f["max_hp"]))
-
-
-func _fighter_visible(f: Dictionary) -> bool:
-	var ix := int(f["idx"])
-	if not death_shown.get(ix, false):
-		return true
-	return actors != null and not actors.is_gone(f["u"])
-
-
 ## Every creature on the field this frame: models placed, turned, walking or idle
 func _update_actors(delta: float) -> void:
 	shown3d.clear()
 	if actors == null:
 		return
-	actors.rate = speed
+	if arena != null:                # (ArenaView has put everybody where they are)
+		actors.end_frame(delta)
+		return
 	var right := Vector3(1, 0, 0)
-	if phase == "prep" or sim == null:
-		for w in wave:
-			_put(w[0], _world(Hex.center(w[1])), -right, 1, 0.0, delta)
-		for id in board:
-			if drag_u != null and drag_u["id"] == id:
-				continue
-			var u: Variant = _unit_by_id(id)
-			if u != null:
-				_put(u, _world(Hex.center(board[id])), right, 0, 0.0, delta)
-	else:
-		for f in sim.fighters:
-			if not _fighter_visible(f):
-				continue
-			var at := _world(f["pos"])
-			var face := Vector3.INF
-			var aim := Vector3.INF
-			var spd := 0.0
-			if f["moving"] and f["alive"]:
-				face = _world(Hex.center(f["to_cell"]))
-				spd = Hex.SQ3 / maxf(float(f["move_dur"]), 0.05) * speed
-			var ti := int(f["target"])
-			if ti >= 0 and sim.fighters[ti]["alive"]:
-				aim = _chest_w(ti)
-				if not f["moving"]:
-					face = _world(sim.fighters[ti]["pos"])
-			actors.place(f["u"], at, face if face != Vector3.INF else at + (right if f["team"] == 0 else -right), int(f["team"]), spd, aim, delta)
-			if actors.shows(f["u"]):
-				shown3d[f["u"]["id"]] = true
+	for w in wave:
+		_put(w[0], _world(Hex.center(w[1])), -right, 1, 0.0, delta)
+	for id in board:
+		if drag_u != null and drag_u["id"] == id:
+			continue
+		var u: Variant = _unit_by_id(id)
+		if u != null:
+			_put(u, _world(Hex.center(board[id])), right, 0, 0.0, delta)
 	for i in bench.size():
 		var bu: Variant = bench[i]
 		if bu != null and (drag_u == null or drag_u["id"] != bu["id"]):
@@ -2022,32 +1891,6 @@ func _update_actors(delta: float) -> void:
 func _put(u: Dictionary, at: Vector3, face_dir: Vector3, team: int, spd: float, delta: float) -> void:
 	if actors.place(u, at, at + face_dir, team, spd, at + face_dir * 6.0 + Vector3(0, 0.6, 0), delta):
 		shown3d[u["id"]] = true
-
-
-## Health bar (and shield, status marks) over a 3D creature
-func _bar3(f: Dictionary) -> void:
-	var u: Dictionary = f["u"]
-	var w := _world(f["pos"])
-	var top := _proj(w + Vector3(0, actors.top(u), 0))
-	var bw := clampf(_scale_w(w) * 1.1, 26.0, 70.0)
-	var y := top.y - 6.0
-	var hp := _shown_hp(f) / float(f["max_hp"])
-	layer.draw_rect(Rect2(top.x - bw / 2 - 1, y - 1, bw + 2, 7), Color(0, 0, 0, 0.7))
-	layer.draw_rect(Rect2(top.x - bw / 2, y, bw * hp, 5), UI.GREEN if f["team"] == 0 else UI.RED)
-	if f["shield"] > 0.0:
-		layer.draw_rect(Rect2(top.x - bw / 2, y - 4, bw * clampf(f["shield"] / f["max_hp"], 0.0, 1.0), 3), Color("#c9c3ff"))
-	# status marks beside the bar: frost (slowed), roots, poison, burning
-	var sx := top.x + bw / 2 + 6
-	if f["slow_t"] > 0.0:
-		layer.draw_circle(Vector2(sx, y + 2), 3.5, Color("#9fdcff"))
-		sx += 9
-	if f["root_t"] > 0.0:
-		layer.draw_circle(Vector2(sx, y + 2), 3.5, Color("#3fae5a"))
-		sx += 9
-	for d in f["dots"]:
-		layer.draw_circle(Vector2(sx, y + 2), 3.5, Color("#9dff6b") if d["kind"] == "poison" else Color("#ff9a2e"))
-		sx += 9
-		break
 
 
 # ================================================================== the battlefield's look
@@ -2190,20 +2033,31 @@ func _field_look() -> void:
 ## The "? Guide" button (right, under the shop panel): how a battle works - hidden until asked
 func _first_guides() -> void:
 	if _friendly():
-		UI.guide_button(self, "A friendly fight", FRIENDLY_INFO, UI.GOLD, Vector2(1280 - 12 - 132 - 8 - 92, 13), Vector2(920, 150), 340.0)
+		guide_b = UI.guide_button(self, "Training" if _training() else "A friendly fight", TRAINING if _training() else FRIENDLY_INFO, UI.GOLD, Vector2(1280 - 12 - 132 - 8 - 92, 13), Vector2(920, 150), 340.0)
 		return
-	var txt := "Drag creatures from the shop (bottom) onto your half of the board, then press Fight now! - or wait for the timer. Win %d combats before %d lives are gone.\n\n·  Two creatures of one element on the board give a team bonus (left).\n·  The weather and the time of day make some elements stronger (left, Battlefield).\n·  Right-click any creature to read its strengths." % [Game.WIN_ROUNDS, Game.LIVES]
+	var txt: String = HOW % [Game.WIN_ROUNDS, Game.LIVES, Game.PLANETS[planet_n]["name"], int(Game.PREP_TIME)]
 	if planet_n == Game.SUN:
-		txt += "\n\nThe Sun: the ground burns - creatures without the Sun or Solara element lose health all the time. In the last combat the Umbra Overlord fights itself: at 2/3 of its health it raises a shield and throws solar flares, at 1/3 it rages."
-	UI.guide_button(self, "How a battle works", txt, UI.GOLD, Vector2(1280 - 12 - 132 - 8 - 92, 13), Vector2(920, 150), 340.0)
+		txt += "\n\nThe Sun: the ground burns - creatures without the Sun or Solara element lose health all the time. In the last combat the Umbra Overlord fights itself: at 2/3 of its health it puts on another veil, at 1/3 it falls into a rage."
+	guide_b = UI.guide_button(self, "How a battle works", txt, UI.GOLD, Vector2(1280 - 12 - 132 - 8 - 92, 13), Vector2(920, 150), 340.0)
 
 
 # ================================================================== friendly fights (Dec 30)
-const FRIENDLY_INFO := "One combat against the team a friend has left behind - they do not have to be there.\n\nTake up to five of your creatures (below) and drag them where they shall stand. Drop one on the cards to put it back.\n\nThe weaker team is lifted until both are equally strong. So it does not matter who has played longer: team bonuses, the weather and the right places decide.\n\nThe first fight against a friend every day makes your friendship grow, and the first win of the day pays shards."
+const HOW := "Win %d combats before your %d lives are gone, and %s is free.\n\n1. Prepare (%d s): take creatures from the shop and put them on your half of the board (left). Click one of them: that is the one you will steer.\n\n2. Fight in the arena, every creature for itself:\nW A S D run,  mouse aim,  left button attack\nright button or Space: hold = aim its strength, let go = use it\nE hypercharge (hybrids),  Q steer another one,  F call the others\nRocks stop everything, crates break, nobody sees you in tall grass.\n\n3. A won combat brings battle coins, a lost one costs a life."
+const VEILS := "From Mycelia on, the Umbra wear veils. A veil lets almost nothing through - until a creature hits it that carries the element the veil was made against. Then it is torn for a few seconds, for everybody.\n\nWhich element that is stands here, for every combat another one. So you need creatures from every planet; a hybrid can tear the veils of all its elements."
+const FRIENDLY_INFO := "One combat against the team a friend has left behind - they do not have to be there.\n\nTake up to five of your creatures (below) and drag them where they shall stand. Drop one on the cards to put it back.\n\nThe weaker team is lifted until both are equally strong. So it does not matter who has played longer: it is decided in the arena. You steer one creature, the others and your friend's whole team think for themselves.\n\nThe first fight against a friend every day makes your friendship grow, and the first win of the day pays shards."
+
+
+const TRAINING := "Learn to fight here, as often as you like: nothing can be lost.\n\nW A S D run,  mouse aim,  left button attack (three shots, then they fill up again)\n\nEvery hit fills your strength: hold the right button or Space to aim it, let go to use it. A hybrid takes turns with the strengths of its elements, and when its hypercharge is full, E sets them all free at once.\n\nQ steers another creature, F calls the others to you. Nobody sees you in tall grass. Wounds close when nobody hurts you for three seconds."
+var guide_b: Control = null
 
 
 func _friendly() -> bool:
 	return not duel.is_empty()
+
+
+## The training ground on Pebble: like a friendly fight, against a few weak Umbra
+func _training() -> bool:
+	return str(duel.get("mode", "")) == "practice"
 
 
 func _stationing() -> bool:
@@ -2266,6 +2120,13 @@ func _keep_team() -> void:
 
 ## The friend's team on the other half of the board; the weather is the same for both of you all day
 func _friend_wave() -> void:
+	if _training():
+		wave = Game.training_wave(board.size())
+		field = {"weather": "clear", "wname": "Clear sky", "time": "day"}
+		CrewBank.wish(wave.map(func(w: Array) -> Dictionary: return w[0]))
+		_field_look()
+		_next_arena()
+		return
 	wave = duel.get("army", [])
 	var a := str(Game.online.get("code", ""))
 	var b := str(duel.get("code", ""))
@@ -2273,6 +2134,7 @@ func _friend_wave() -> void:
 	field = BattleField.roll(planet_n, field_rng)
 	CrewBank.wish(wave.map(func(w: Array) -> Dictionary: return w[0]))
 	_field_look()
+	_next_arena()
 
 
 ## Lifts the weaker team until both are worth the same. (Copies: your own creatures stay as they are)
@@ -2281,6 +2143,7 @@ func _even(mine: Array) -> void:
 		for w: Array in l:
 			w[0] = (w[0] as Dictionary).duplicate()
 			w[0].erase("boost")
+			w[0]["gear"] = ""             # (armour stays in the ship: it would not be an even fight)
 	var va := 0.0
 	var vb := 0.0
 	for w2: Array in mine:
@@ -2295,15 +2158,12 @@ func _even(mine: Array) -> void:
 
 
 func _refresh_friendly() -> void:
-	round_l.text = "Your friends fight against this team while you are away" if _stationing() else "You against %s  ·  the weaker team is lifted: an even fight" % duel["name"]
-	places_l.text = "Team %d / %d" % [_board_count(), places]
+	round_l.text = "Nothing can be lost here. Click the creature you want to steer, then Fight now!" if _training() else "Your friends fight against this team while you are away" if _stationing() else "You against %s  ·  the weaker team is lifted: an even fight" % duel["name"]
+	places_l.text = "Team %d/%d" % [_board_count(), places]
 	place_b.text = "More  ›"
 	fight_b.disabled = phase != "prep"
 	if phase != "over" and not _stationing():
-		var lv := 0
-		for w: Array in wave:
-			lv = maxi(lv, Game.level(w[0]))
-		wave_l.text = "%s  ·  %d creature%s, up to Lv %d" % [duel["name"], wave.size(), "" if wave.size() == 1 else "s", lv]
+		wave_l.text = "%s  ·  %d creature%s" % ["Training team" if _training() else str(duel["name"]), wave.size(), "" if wave.size() == 1 else "s"]
 	else:
 		wave_l.text = ""
 	_own_cards()
@@ -2332,11 +2192,10 @@ func _station() -> void:
 				main.show_friends()))
 
 
-func _finish_duel() -> void:
+func _finish_duel(won: bool) -> void:
 	phase = "over"
 	_close_info()
 	_show_detail(null)
-	var won := sim.winner == 0
 	Snd.music("orbit", 3.0)
 	Snd.sting("victory" if won else "defeat")
 	_refresh()
@@ -2352,6 +2211,9 @@ func _finish_duel() -> void:
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 8)
 	p.add_child(vb)
+	if _training():
+		_training_over(vb, won)
+		return
 	var h := UI.label("You won!" if won else "%s's team held its ground" % duel["name"], 34, UI.GOLD if won else UI.TEXT)
 	vb.add_child(h)
 	vb.add_child(UI.caption("ПОБЕДА  ·  ТОВАРИЩЕСКИЙ БОЙ" if won else "ТОВАРИЩЕСКИЙ БОЙ", UI.SOFT))
@@ -2383,3 +2245,26 @@ func _finish_duel() -> void:
 		say.text = "  ".join(l) if not l.is_empty() else ("%s will hear about it." % duel["name"] if won else "Try other places or another team.")
 		if pay > 0:
 			Snd.ui("shard"))
+
+
+func _training_over(vb: VBoxContainer, won: bool) -> void:
+	vb.add_child(UI.label("Well fought!" if won else "Not yet - try again", 34, UI.GOLD if won else UI.TEXT))
+	vb.add_child(UI.caption("УЧЕБНЫЙ БОЙ", UI.SOFT))
+	var pay := 0
+	if won and not Game.trained:
+		pay = Game.TRAINING_SHARDS
+		Game.trained = true
+		Game.shards += pay
+		Snd.ui("shard")
+		Game.save_game()
+	Orders.event("trained", {})
+	vb.add_child(UI.wrap_label(("+%d shards for your first training fight.\n" % pay if pay > 0 else "") + ("The Umbra wait on %s. More elements, more strength: catch animals, fuse them, breed hybrids." % Game.planet(mini(Game.conquered + 1, Game.SUN))["name"] if won else "Keep your distance, hide behind the crates while your shots fill up, and let your wounds close before you go on."), 17, UI.TEXT, 526))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	vb.add_child(row)
+	var again := UI.primary("Fight again", UI.GOLD, Vector2(168, 48), 17)
+	again.pressed.connect(func() -> void: main.show_training())
+	row.add_child(again)
+	var mp := UI.button("Galaxy map", UI.CYAN, Vector2(168, 48), 17)
+	mp.pressed.connect(func() -> void: main.show_map())
+	row.add_child(mp)

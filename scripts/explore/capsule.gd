@@ -207,10 +207,10 @@ func _update_frame(delta: float) -> void:
 		noise_t = 1.0
 		world.make_noise(position - up() * altitude(), clampf(vel.length() / 15.0, 0.5, 2.5))
 	if controls and not crashed():
-		thrust = _key(KEY_W) - _key(KEY_S)
-		side = _key(KEY_D) - _key(KEY_A)
-		lift = _key(KEY_SPACE) - maxf(_key(KEY_C), _key(KEY_CTRL))
-		boost = BOOST if Input.is_physical_key_pressed(KEY_SHIFT) else 1.0
+		thrust = Prefs.axis("back", "forward")
+		side = Prefs.axis("left", "right")
+		lift = float(Prefs.held("jump")) - maxf(float(Prefs.held("down")), _key(KEY_CTRL))
+		boost = BOOST if Prefs.held("run") else 1.0
 		var turn := _key(KEY_RIGHT) - _key(KEY_LEFT)
 		var tilt := _key(KEY_UP) - _key(KEY_DOWN)
 		if turn != 0.0 or tilt != 0.0:
@@ -578,7 +578,7 @@ func _collide() -> void:
 			vel -= n * push * 0.6
 		# landing: slow, low and sinking on fairly flat ground
 		var flat_speed := (vel - u * vel.dot(u)).length()
-		if flat_speed < 3.0 and controls and (Input.is_physical_key_pressed(KEY_C) or Input.is_physical_key_pressed(KEY_CTRL)) \
+		if flat_speed < 3.0 and controls and (Prefs.held("down") or Input.is_physical_key_pressed(KEY_CTRL)) \
 				and world.can_land(position):
 			landed = true
 	# the ceiling: the capsule can't leave the planet's air

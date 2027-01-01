@@ -47,6 +47,7 @@ const HARD := [
 
 ## the first steps of a new player, one after the other: [text, counter, how many, pay]
 const START := [
+	["Learn to fight: Training ground on Pebble (click Pebble on the map)", "trained", 1, 5],
 	["Land on Pebble: click it on the map, then Land", "landed", 1, 5],
 	["Scan an animal: look at it, press 2", "scan", 1, 5],
 	["Catch 3 animals: look at one, throw an orb with 1", "caught", 3, 10],
@@ -55,6 +56,7 @@ const START := [
 	["Buy a shard mine for Pebble and set it up there", "built", 1, 10],
 	["Feed a creature up to level 2", "best_level", 2, 6],
 	["Free Glacia from the Umbra", "freed", 1, 20],
+	["Carry 3 different animals of one planet up and make its armour (Armoury)", "gear", 1, 15],
 	["Bring two creatures of different elements to level 4 and breed them", "breed", 1, 25],
 ]
 
@@ -67,7 +69,10 @@ const PROGRAMME := [
 	["Marksman", "far", [1, 10, 40, 120, 300], "Catch %d animals from more than 18 m"],
 	["Fusion", "fused", [1, 5, 15, 40, 80], "Make %d fusions that work"],
 	["Hybreeding", "best_elements", [2, 3, 4], "Hatch a creature with %d elements"],
-	["Training", "best_level", [3, 5, 7, 9, 10], "Bring a creature to level %d"],
+	["Feeding time", "best_level", [3, 5, 7, 9, 10], "Bring a creature to level %d"],
+	["All worlds", "worlds", [2, 4, 6, 8], "Have creatures from %d planets"],
+	["Four in one", "quads", [1, 3, 5, 8], "Have %d creatures with four elements"],
+	["Armourer", "gear", [1, 3, 5, 8], "Make %d pieces of armour"],
 	["Liberation", "freed", [2, 4, 6, 8], "Free %d planets"],
 	["Mining", "mines", [2, 4, 6, 8], "Set up mines on %d planets"],
 	["Long ride", "ride", [500, 3000, 10000, 30000], "Ride %d m"],
@@ -87,6 +92,12 @@ static func st() -> Dictionary:
 			o[k] = {}
 	if typeof(o.get("daily")) != TYPE_ARRAY:
 		o["daily"] = []
+	# (Jan 1: two new first steps; whoever was on his way goes on where he was)
+	if int(o.get("steps_v", 1)) < 2:
+		o["steps_v"] = 2
+		var was := int((o["paid"] as Dictionary).get("start", 0))
+		if was > 0:
+			(o["paid"] as Dictionary)["start"] = was + 1 if was < 9 else START.size()
 	return o
 
 
@@ -116,6 +127,16 @@ static func count(what: String) -> int:
 			for u: Dictionary in Game.units:
 				b = maxi(b, Game.level(u))
 			return b
+		"gear":
+			return Game.gear.size()
+		"worlds":
+			var wl := {}
+			for u3: Dictionary in Game.units:
+				for el in u3["species"]:
+					wl[str(el)] = true
+			return wl.size()
+		"quads":
+			return Game.units.filter(func(u4: Dictionary) -> bool: return Game.elements(u4) >= 4).size()
 		"best_elements":
 			var e := 1
 			for u2: Dictionary in Game.units:

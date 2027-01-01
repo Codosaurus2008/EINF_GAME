@@ -21,16 +21,21 @@ After an update, restart Godot once so that it reads the new files. The first st
 a board of lamps for a moment: your graphics driver prepares the new surfaces, once (*Space*: later).
 
 ## How it goes
-1. **Free a planet** - a battle on a hex board. Buy creatures, place them on your half, they fight by
-   themselves. Win 4 combats before you lose 3.
+1. **Free a planet** - take creatures from the shop, put them on the board, click the one you want to be.
+   Then you fight yourself, in an arena with rocks, crates and tall grass: you steer one creature, all the
+   others, yours and the Umbra's, think for themselves. Win 4 combats before you lose 3.
+   (On Pebble there is a *Training ground* where nothing can be lost.)
 2. **Land on it** - in the cockpit of your capsule. Open the door and step out.
 3. **Catch animals** - throw bio-orbs. Shy ones run, big ones charge.
 4. **Fuse** - three animals of a planet become one fighting creature with its element.
-5. **Build a shard mine** - shards pay for levels, fusions and more mines.
+5. **Build a shard mine** - shards pay for levels, fusions, armour and more mines.
 6. **Orders** (J on a planet, *Orders* in the top bar) - more shards: a ration card with one stamp a day,
    three orders a day, wanted animals on every planet, a long programme.
-7. **Hybreed** - two creatures from level 4 on become a hybrid with the elements of both (up to 4).
-8. On to the next planet, one step closer to the Sun.
+7. **Hybreed** - two creatures from level 4 on become a hybrid with the elements of both (up to 4). Hybrids
+   win battles: nothing else makes a creature so strong. Levels make breeding more likely to work, they do
+   not make a creature stronger.
+8. **Armour** - carry three different animals of a planet up to the ship and you can make its piece.
+9. On to the next planet, one step closer to the Sun.
 
 **Friends** (top bar): choose a call sign, swap codes, light a torch on each other's ships (each makes fusions and
 hybrids 3 % more likely for a day, up to five), fight the team a friend has left behind (both sides are made equally
@@ -46,23 +51,45 @@ elements 1 h 15 to 6 h 30, three 9 to 13 h, four 20 to 24 h. Fusions take 8 min 
 one 40 seconds). Shards finish either at once. A new player starts with 60 shards; with two visits a day
 it is about three weeks to the Sun (`tools/economy.py` in the developer's workshop plays it through).
 
-**Players from before December 25 keep the test settings**: endless shards, everything in seconds, the
-Umbra always just as strong as your crew. To play the real game, make a new player (Esc, *Switch player*).
+**Players from before December 25 keep the test settings**: endless shards, everything in seconds. To play the real game, make a new player (Esc, *Switch player*).
 
 ## The system (from outside to the Sun)
 | Planet | What its animals can do | Strength in battle |
 |---|---|---|
 | Pebble (asteroid, home) | make do with anything | Improvise: +8% attack for every different element in the team |
 | Glacia (ice) | grow armour of ice | Frost Armor: takes 25% less damage |
-| Mycelia (fungus) | live with poison | Poison: 60% extra damage over 3 s |
-| Aquora (ocean) | wounds close by themselves | Healing Waters: heals the weakest ally every 3 s |
-| Verdis (jungle) | nobody sees them coming | Ambush: the first attack does triple damage |
+| Mycelia (fungus) | live with poison | Poison: 33% extra damage over 3 s |
+| Aquora (ocean) | wounds close by themselves | Healing Waters: heals the weakest friend every 3 s |
+| Verdis (jungle) | nobody sees them coming | Ambush: after a rest or out of tall grass the first attack hits twice as hard |
 | Ferrum (iron and lava) | hit through any armour | Heavy Shot: ignores armour, +20% damage |
-| Voltara (storms) | store lightning | Chain Lightning: hits jump to 2 more enemies |
+| Voltara (storms) | store lightning | Chain Lightning: hits jump to one more enemy |
 | Solara (light) | keep the light | Sunbeam: 25% chance of double damage |
-| The Sun | - | Radiance: 50% extra damage by burning |
+| The Sun | - | Radiance: 28% extra damage by burning |
 
-Strengths grow at level 4 (x1.5) and level 7 (x2).
+## The battle
+Every creature has three attacks that fill up again, and a **strength** it uses itself when its dial is full
+(hits fill it): a wall of scrap, a burst of ice, a cloud of spores, a spring tide, a leap, a siege shot, a thunder
+chain, a sunray. Hybrids take turns with the strengths of their elements, and only they have a **hypercharge**: for
+some seconds faster and stronger, with all their strengths at once.
+
+| | Health | Attack | costs |
+|---|---|---|---|
+| 1 element | x1 | x1 | 1 coin |
+| 2 elements | x1.95 | x1.58 | 2 coins |
+| 3 elements | x3.1 | x2.15 | 3 coins |
+| 4 elements | x4.5 | x2.7 | 4 coins |
+
+The level of a creature costs nothing there. *Rotate* turns the shop over for one coin.
+
+**Veils.** From Mycelia on the Umbra wear veils that let almost nothing through, until somebody tears them who
+carries the right element - in every combat another one, on the Sun all eight. So every planet counts. The Umbra
+are as strong as the best creatures one can have by then.
+
+Rocks stop everything, crates break, nobody sees you in tall grass, shots fly over water and lava. Whoever is not
+hurt for three seconds heals. After 55 seconds the light goes out from the edges to the middle.
+
+The eight pieces of **armour** exist once each, one for a creature: shield, ice mail, spores when badly hurt, healing,
+speed and hiding, attack, a faster strength, a longer hypercharge.
 
 Every planet has **one creature species** of its own. Where and when you catch an animal (storm, night,
 deep water, a mountain) gives the creature a small trait. What the parents look like shows in hybrids.
@@ -80,6 +107,14 @@ deep water, a mountain) gives the creature a small trait. What the parents look 
 | Solara | Sandstorm: into the hollow | Solar flare: into the shade |
 
 ## Keys
+**In a battle**
+| Key | What it does |
+|---|---|
+| W A S D, mouse, left button | run, aim, attack (hold) |
+| Right button or Space | hold: aim the strength, let go: use it |
+| E | hypercharge (hybrids) |
+| Q / F | steer another creature / call the others to you |
+
 **On foot**
 | Key | What it does |
 |---|---|
@@ -103,7 +138,7 @@ deep water, a mountain) gives the creature a small trait. What the parents look 
 **In the capsule:** look around with the mouse, 1 presses what you look at. The dial chooses where you
 fly, the red button takes you there. **Space** skips the films of the landing and the way up.
 
-**Everywhere:** F1 help, F11 full screen, Esc menu (also: how loud music and sounds are), Backspace back to the galaxy map.
+**Everywhere:** F1 help, F11 full screen, Esc menu (also: sound, picture, speed of the mouse, other keys, earlier versions of your game, report a problem), Backspace back to the galaxy map.
 
 **For testing:** F3 frames per second, F7 time runs faster, F8 next weather, F9 10 gems (editor only),
 F12 screenshot.

@@ -340,6 +340,10 @@ func _make_projectile(el: String) -> Node3D:
 			mi.mesh = CMesh.cyl(0.05, 0.05, 0.22, 8)
 			mi.material_override = _glow_mat(c, 3.5)
 			mi.rotation.x = PI * 0.5
+		"solara":
+			mi.mesh = CMesh.cyl(0.035, 0.035, 1.5, 6)
+			mi.material_override = _glow_mat(c, 4.0)
+			mi.rotation.x = PI * 0.5
 		_:
 			mi.mesh = CMesh.ball(0.12, 10, 6)
 			mi.material_override = _glow_mat(c, 4.0)
@@ -389,6 +393,49 @@ func beam(el: String, from: Vector3, to: Vector3) -> void:
 	(b.material_override as StandardMaterial3D).albedo_color = Color(col(el), 1.0)
 	timed.append({"node": b, "t": 0.0, "dur": 0.22, "kind": "beam"})
 	_light(to, col(el), 2.5)
+
+
+# ------------------------------------------------------------------ shots somebody else moves (ArenaView)
+## A projectile with its trail; carry_to() moves it with every picture, carry_end() lets go of it
+func carry(el: String, at: Vector3, size := 1.0) -> Dictionary:
+	flash(el, at, 0.55 * size)
+	var p := _take("proj:" + el)
+	p.visible = true
+	p.scale = Vector3.ONE * size
+	p.global_position = at
+	var tr := _take("trail:" + el) as CPUParticles3D
+	tr.visible = true
+	tr.global_position = at
+	tr.emitting = true
+	return {"node": p, "trail": tr, "el": el, "size": size}
+
+
+func carry_to(c: Dictionary, at: Vector3, dir: Vector3, delta: float) -> void:
+	var node: Node3D = c["node"]
+	node.look_at_from_position(at, at - dir, Vector3.UP if absf(dir.normalized().y) < 0.98 else Vector3.RIGHT)
+	node.scale = Vector3.ONE * float(c["size"])
+	if str(c["el"]) == "pebble":
+		(node.get_child(0) as Node3D).rotate_x(delta * 9.0)
+	(c["trail"] as Node3D).global_position = at
+
+
+func carry_end(c: Dictionary) -> void:
+	_free(c["node"])
+	(c["node"] as Node3D).scale = Vector3.ONE
+	var tr: CPUParticles3D = c["trail"]
+	tr.emitting = false
+	timed.append({"node": tr, "t": 0.0, "dur": tr.lifetime + 0.1, "kind": "particles"})
+
+
+## A wide ray of light
+func ray(el: String, from: Vector3, to: Vector3, w: float) -> void:
+	for k: float in [1.0, 0.45]:
+		var b := _take("beamq") as MeshInstance3D
+		b.visible = true
+		_line_to(b, [from, to], w * k)
+		(b.material_override as StandardMaterial3D).albedo_color = Color(col(el).lerp(Color.WHITE, 1.0 - k), 0.8)
+		timed.append({"node": b, "t": 0.0, "dur": 0.45, "kind": "beam"})
+	_light(from.lerp(to, 0.3), col(el), 3.0)
 
 
 # ================================================================== flashes, impacts

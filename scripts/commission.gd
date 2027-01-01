@@ -300,6 +300,8 @@ func _field(n: int, a: float, b: float) -> void:
 	bs.planet_n = n
 	bs._build_3d()
 	bs.board3.flood(1.0)
+	bs._next_arena()
+	ArenaStage.samples(bs.stage)
 	var vp := bs.vp
 	bs.remove_child(vp)
 	vp.size = Vector2i(96, 54)

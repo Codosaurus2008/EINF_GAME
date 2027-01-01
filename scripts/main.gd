@@ -38,6 +38,10 @@ func _ready() -> void:
 	var ra := Radio.new()
 	add_child(ra)
 	ra.news.connect(_radio_news)
+	Game.save_failed.connect(func() -> void:
+		if t - save_told > 120.0 and screen != null:
+			save_told = t
+			_slip("The game could not be saved", "Is there still room on your disk? It tries again by itself; the last saved game is untouched."))
 	# (Dec 25) the first start after an update: the graphics are prepared once, on a page of their own
 	if Commission.wanted():
 		var co := Commission.new()
@@ -50,7 +54,13 @@ func _ready() -> void:
 # ================================================================== breeding complete
 ## Shows the message once per finished breeding (also after the game was closed). In the lab the
 ## lab itself shows the egg, so there the message is not needed. The state is saved in Game.
+var save_told := -1000.0
+
 func _check_ready_notice() -> void:
+	# (a damaged saved game was repaired)
+	if SafeFile.told != "" and screen != null and not (screen is Commission):
+		_slip("Saved game", SafeFile.told)
+		SafeFile.told = ""
 	if Game.needs_ready_notice():
 		if screen is BreedScreen:
 			Game.acknowledge_ready()
@@ -213,7 +223,8 @@ func _unsure_back(b: Variant) -> void:
 func _process_back() -> void:
 	if back_b != null and is_instance_valid(back_b):
 		# (Dec 22) hidden while a window lies over the screen (it sat on their Close buttons)
-		var shown := exit_menu == null and not _overlay_open()
+		# (nor in the middle of a fight: one wrong click and it would be over. Esc is still there)
+		var shown := exit_menu == null and not _overlay_open() and not (screen is BattleScreen and (screen as BattleScreen).arena != null)
 		back_b.visible = shown
 		if back_b.get_index() < get_child_count() - 1 and shown:
 			move_child(back_b, -1)
@@ -229,7 +240,7 @@ func _overlay_open() -> bool:
 			return true
 	if screen != null and is_instance_valid(screen):
 		for c in screen.get_children():
-			if c is GenmodLab or c is FieldGuide or c is FriendsScreen:
+			if c is GenmodLab or c is Armoury or c is FieldGuide or c is FriendsScreen:
 				return true
 	return false
 
@@ -397,8 +408,8 @@ func show_battle(n: int) -> void:
 ## What each page is for (the (i) button in the top bar)
 const PAGE_INFO := {
 	"map": ["Galaxy map", "Goal: free every planet from the Umbra, all the way to the Sun. A shadow has no light of its own: the Umbra live by standing between the worlds and the Sun. And they use the animals for what they can do.\n\nClick a planet to see it on the right. The next planet (gold) can be attacked: \"Free ...!\" starts the battle. On freed planets you land, catch animals with bio-orbs and build a shard mine.\n\nFusion: 3 animals of a planet become a creature with its element - at your capsule on the planet, or in the Fusion lab on the ship. If a fusion fails, the animals are lost - choose your shards back or one of the animals.\nShards (violet): made by the mines, spent on mine equipment, levels and fusions.\n\nCrew: your creatures. Hybreeding: combine two creatures into a hybrid."],
-	"army": ["Crew", "All your creatures stand in the ship's hall. Click one to see it: its level, elements, animals, strengths.\n\nLevel up by feeding with shards: 4 feedings = 1 level (the price doubles every level). Breeding needs both parents at level %d.\n\nSell a creature you no longer need.\n\nNew creatures come from fusions (at the capsule or in the Fusion lab) and from hybreeding."],
-	"breed": ["Hybreeding", "Pick parent 1 on the left and parent 2 on the right (both level %d or higher - lower creatures level up right here: \"Feed\" in the list or in the lab - 4 feedings = 1 level, paid with shards). The child gets all elements of both parents (up to %d) and their strengths, plus +%d%% health and attack per extra element. The parents stay in your crew.\n\nEach breeding uses hybreeding energy (you get some for every freed planet; selling a creature here gives more). Sometimes a copy of a parent hatches instead of a hybrid - higher levels give a better chance.\n\nOnly one creature grows at a time; it keeps growing while the game is closed."],
+	"army": ["Crew", "All your creatures stand in the ship's hall. Click one to see it: its elements, strengths, armour, animals, level.\n\nIn a battle only the ELEMENTS count: two are far stronger than one, four are the best there is. The level does not make a creature stronger, it makes breeding work: feed it with shards (4 feedings = 1 level). Both parents need level %d, and every level more gives a better chance.\n\nArmour: one piece from every planet, made in the armoury.\n\nSell a creature you no longer need.\n\nNew creatures come from fusions (at the capsule or in the Fusion lab) and from hybreeding."],
+	"breed": ["Hybreeding", "Pick parent 1 on the left and parent 2 on the right (both level %d or higher - lower creatures level up right here: \"Feed\" in the list or in the lab - 4 feedings = 1 level, paid with shards). The child gets all elements of both parents (up to %d) and their strengths, and with every element far more health and attack. The parents stay in your crew.\n\nEach breeding uses hybreeding energy (you get some for every freed planet; selling a creature here gives more). Sometimes a copy of a parent hatches instead of a hybrid - higher levels give a better chance.\n\nOnly one creature grows at a time; it keeps growing while the game is closed."],
 }
 
 
@@ -460,7 +471,7 @@ func make_top_bar(parent: Control, current: String) -> void:
 		if current == "army":
 			txt = txt % Game.BREED_MIN_LEVEL
 		elif current == "breed":
-			txt = txt % [Game.BREED_MIN_LEVEL, Game.MAX_ELEMENTS, int(Game.ELEMENT_BONUS * 100)]
+			txt = txt % [Game.BREED_MIN_LEVEL, Game.MAX_ELEMENTS]
 		var ib := UI.info_button(str(pi[0]), txt, UI.GOLD)
 		ib.custom_minimum_size = Vector2(26, 26)
 		var holder := CenterContainer.new()
@@ -620,57 +631,16 @@ func toggle_exit_menu() -> void:
 		toggle_exit_menu()
 		show_accounts())
 	vb.add_child(sw_b)
-	# (Dec 25) how loud: music, sounds, the planet around you
-	var mix := VBoxContainer.new()
-	mix.position = Vector2(760, 250)
-	mix.add_theme_constant_override("separation", 14)
-	dim.add_child(mix)
-	mix.add_child(UI.caption("Sound  ·  ЗВУК", UI.GOLD))
-	for q: Array in [["music", "Music"], ["sfx", "Sounds"], ["ambient", "Surroundings"]]:
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 14)
-		mix.add_child(row)
-		var nl := UI.label(str(q[1]), 18, UI.TEXT)
-		nl.custom_minimum_size = Vector2(140, 0)
-		row.add_child(nl)
-		var sl := HSlider.new()
-		sl.min_value = 0.0
-		sl.max_value = 1.0
-		sl.step = 0.05
-		sl.value = float(Snd.vol[q[0]])
-		sl.custom_minimum_size = Vector2(220, 28)
-		sl.focus_mode = Control.FOCUS_NONE
-		row.add_child(sl)
-		var pl := UI.label("%d %%" % int(round(sl.value * 100.0)), 16, UI.SOFT)
-		row.add_child(pl)
-		var kind := str(q[0])
-		sl.value_changed.connect(func(v: float) -> void:
-			Snd.set_volume(kind, v)
-			pl.text = "%d %%" % int(round(v * 100.0))
-			if kind == "sfx":
-				Snd.ui("tab", 0.8))
-	# (Dec 25) the picture
-	mix.add_child(UI.caption("Picture  ·  ИЗОБРАЖЕНИЕ", UI.GOLD))
-	var pr := HBoxContainer.new()
-	pr.add_theme_constant_override("separation", 10)
-	mix.add_child(pr)
-	var pick: Array = []
-	for q2: Array in [["sharp", "Sharp", "Full resolution; 60 pictures per second if your computer can, otherwise an even 30"], ["fluid", "Fluid", "60 pictures per second first; the 3D picture is drawn coarser for it"]]:
-		var pb := UI.button(str(q2[1]), UI.GOLD if (Gfx.sharp() == (q2[0] == "sharp")) else UI.GREY.lightened(0.4), Vector2(150, 42), 16)
-		pb.tooltip_text = str(q2[2])
-		pick.append(pb)
-		pr.add_child(pb)
-		pb.pressed.connect(func() -> void:
-			Gfx.choose(str(q2[0]))
-			UI.set_button_color(pick[0], UI.GOLD if Gfx.sharp() else UI.GREY.lightened(0.4))
-			UI.set_button_color(pick[1], UI.GREY.lightened(0.4) if Gfx.sharp() else UI.GOLD)
-			if screen is ExploreScreen:
-				(screen as ExploreScreen).picture_changed())
+	# (Jan 1) everything one can set: sound, picture, mouse and keys, the saved games
+	var set_p := UI.panel(UI.GREY)
+	set_p.position = Vector2(620, 92)
+	set_p.add_child(SettingsPage.new(self))
+	dim.add_child(set_p)
 	var new_b := _menu_line("Start over")
 	new_b.pressed.connect(func():
 		if not new_b.has_meta("sure"):
 			new_b.set_meta("sure", true)
-			new_b.text = "Really? Everything of %s is lost - click again" % str(who.get("name", "?"))
+			new_b.text = "Really? Click again"
 			new_b.add_theme_color_override("font_color", UI.RED)
 			return
 		Game.reset_game()
@@ -955,6 +925,11 @@ func show_duel(code: String, failed: Callable = Callable()) -> void:
 
 
 ## Choose the team that stands ready for your friends
+## The training ground on Pebble
+func show_training() -> void:
+	_friendly({"mode": "practice"}, 0)
+
+
 func show_station() -> void:
 	_friendly({"mode": "station"}, mini(Game.conquered, Game.SUN - 1))
 
@@ -975,32 +950,32 @@ func show_legend() -> void:
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(dim)
 	var p := UI.panel(UI.ORANGE)
-	p.position = Vector2(90, 40)
-	p.custom_minimum_size = Vector2(1100, 640)
-	p.size = Vector2(1100, 640)
+	p.position = Vector2(90, 10)
+	p.custom_minimum_size = Vector2(1100, 690)
+	p.size = Vector2(1100, 690)
 	dim.add_child(p)
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
+	vb.add_theme_constant_override("separation", 5)
 	p.add_child(vb)
 	var head := HBoxContainer.new()
 	vb.add_child(head)
-	var title := UI.label("Elements, strengths & levels", 26, UI.ORANGE)
+	var title := UI.label("Elements and strengths", 26, UI.ORANGE)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
-	var close := UI.button("Close", UI.ORANGE, Vector2(110, 40))
+	var close := UI.button("Close", UI.ORANGE, Vector2(110, 34))
 	close.pressed.connect(dim.queue_free)
 	head.add_child(close)
-	vb.add_child(UI.wrap_label("Every planet has one element, and every element one strength. A creature has the strengths of all its elements (up to %d). They grow with its level: x1.5 from level 4, x2 from level 7." % Game.MAX_ELEMENTS, 15, UI.SOFT, 1050))
+	vb.add_child(UI.wrap_label("Every planet has one element. Grey: what it always does. Red: what it can do when its dial is full. The more elements a creature has (up to %d), the stronger it is." % Game.MAX_ELEMENTS, 14, UI.SOFT, 1050))
 	var grid := GridContainer.new()
 	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 12)
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 8)
 	vb.add_child(grid)
 	for pl: Dictionary in Game.PLANETS:
 		var col := Color(pl["accent"]).lerp(UI.TEXT, 0.25)
 		var card := PanelContainer.new()
 		var cs := UI.card()
-		cs.set_content_margin_all(12)
+		cs.set_content_margin_all(8)
 		cs.bg_color = Color(col, 0.07)
 		card.add_theme_stylebox_override("panel", cs)
 		card.custom_minimum_size = Vector2(348, 150)
@@ -1011,20 +986,26 @@ func show_legend() -> void:
 		var hb := HBoxContainer.new()
 		hb.add_theme_constant_override("separation", 14)
 		card.add_child(hb)
-		hb.add_child(Icons.view(str(pl["id"]), 104.0))
+		hb.add_child(Icons.view(str(pl["id"]), 78.0))
 		var tx := VBoxContainer.new()
 		tx.add_theme_constant_override("separation", 1)
 		tx.alignment = BoxContainer.ALIGNMENT_CENTER
 		hb.add_child(tx)
-		tx.add_child(UI.label(str(pl["name"]), 21, col))
-		tx.add_child(UI.caption(str(pl["species"])))
+		var nr := HBoxContainer.new()
+		nr.add_theme_constant_override("separation", 10)
+		tx.add_child(nr)
+		nr.add_child(UI.label(str(pl["name"]), 20, col))
+		nr.add_child(UI.caption(str(pl["species"])))
 		var st: Dictionary = Game.STRENGTHS[str(pl["strength"])]
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 7)
 		tx.add_child(row)
-		row.add_child(UI.strength_icon(str(pl["strength"]), 30.0))
-		row.add_child(UI.label(str(st["name"]), 16, UI.TEXT))
-		tx.add_child(UI.wrap_label(str(st["desc"]), 13, UI.SOFT, 200))
+		row.add_child(UI.strength_icon(str(pl["strength"]), 24.0))
+		row.add_child(UI.label(str(st["name"]), 15, UI.TEXT))
+		for said: Array in [[str(st["desc"]), UI.SOFT], ["%s: %s" % [ArenaSim.POWER[str(pl["id"])]["name"], ArenaSim.POWER[str(pl["id"])]["desc"]], UI.RED.lightened(0.35)]]:
+			var wl := UI.wrap_label(said[0], 12, said[1], 240)
+			wl.add_theme_constant_override("line_spacing", -4)
+			tx.add_child(wl)
 
 
 func _exit_tree() -> void:

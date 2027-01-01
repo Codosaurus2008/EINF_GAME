@@ -148,6 +148,16 @@ func place(u: Dictionary, at: Vector3, face: Vector3, team: int, speed: float, a
 	return true
 
 
+## Turns it at once towards dir (x, z): it shoots there
+func turn_to(u: Dictionary, dir: Vector2, delta: float) -> void:
+	var a: Variant = actors.get(key_of(u))
+	if a == null or bool((a as Dictionary)["dying"]):
+		return
+	var ad := a as Dictionary
+	ad["yaw"] = lerp_angle(float(ad["yaw"]), atan2(dir.x, dir.y), 1.0 - exp(-delta * 22.0))
+	(ad["root"] as Node3D).rotation.y = float(ad["yaw"])
+
+
 ## A one-off action: "attack", "hurt", "special"
 func act(u: Dictionary, what: String) -> void:
 	var a: Variant = actors.get(key_of(u))

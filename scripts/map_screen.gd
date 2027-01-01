@@ -783,6 +783,39 @@ func _tame(n: Node) -> void:
 		_tame(c)
 
 
+## What one needs there: how many elements the Umbra wear, whose veils they have, and what you have
+func _what_waits(n: int) -> void:
+	var top := int(Game.UMBRA_ELS[n])
+	var l: Array = Game.units.map(func(u: Dictionary) -> int: return Game.elements(u))
+	l.sort()
+	l.reverse()
+	l = l.slice(0, Game.MAX_PLACES)
+	var sum := 0.0
+	for e2: int in l:
+		sum += e2
+	var mine := sum / maxf(1.0, l.size())
+	var ok := mine >= top - 0.45
+	info_box.add_child(UI.label("The Umbra wear %d element%s" % [top, "" if top == 1 else "s"], 14, UI.TEXT))
+	info_box.add_child(UI.label("Your best five: %.1f on average" % mine, 14, UI.GREEN if ok else UI.ORANGE))
+	var need := {}
+	for s in range(1, Game.WIN_ROUNDS + 1):
+		for v: String in Game.wave_veils(n, s):
+			need[v] = true
+	if need.is_empty():
+		return
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 5)
+	info_box.add_child(row)
+	row.add_child(UI.label("Veils", 14, UI.SOFT))
+	for v2: String in need:
+		var have := Game.units.any(func(u: Dictionary) -> bool: return (u["species"] as Array).has(v2))
+		var ic := UI.strength_icon(str(Game.planet(Game.planet_index(v2))["strength"]), 24.0)
+		ic.tooltip_text = "%s tears this veil%s" % [Game.planet(Game.planet_index(v2))["name"], "" if have else " - you have no such creature yet"]
+		ic.modulate = Color.WHITE if have else Color(1.0, 0.45, 0.35, 0.75)
+		row.add_child(ic)
+	row.add_child(UI.info_button("The veils", BattleScreen.VEILS, UI.RED.lightened(0.2)))
+
+
 func _show_info(n: int) -> void:
 	_light_planets()
 	for c in info_box.get_children():
@@ -844,6 +877,7 @@ func _show_info(n: int) -> void:
 				info_box.add_child(UI.label(ms.capitalize() if ms != "" else "", 14, UI.SHARD))
 	elif status == "next":
 		info_box.add_child(UI.label("Win %d combats  ·  you have %d lives" % [Game.WIN_ROUNDS, Game.LIVES], 15, UI.TEXT))
+		_what_waits(n)
 	var gap := Control.new()
 	gap.custom_minimum_size = Vector2(0, 2)
 	info_box.add_child(gap)
@@ -854,7 +888,17 @@ func _show_info(n: int) -> void:
 				var vb := UI.primary("Land on %s" % pl["name"], UI.GOLD, Vector2(296, 52), 19)
 				vb.pressed.connect(func(): main.show_planet(n))
 				info_box.add_child(vb)
+				if n == 0:
+					var tb := UI.button("Training ground", UI.ORANGE, Vector2(296, 42), 16)
+					tb.tooltip_text = "Learn to fight: nothing can be lost here"
+					tb.pressed.connect(func(): main.show_training())
+					info_box.add_child(tb)
 				_mine_box(n)
+			if n > 0:
+				var fb := UI.button("Fight here again", UI.ORANGE, Vector2(296, 38), 15)
+				fb.tooltip_text = "The battle for %s once more: nothing can be lost, a few coins to win" % pl["name"]
+				fb.pressed.connect(func(): main.show_battle(n))
+				info_box.add_child(fb)
 		"next":
 			var b := UI.primary("Free %s" % pl["name"], UI.GOLD, Vector2(296, 52), 19)
 			b.pressed.connect(func(): main.show_battle(n))

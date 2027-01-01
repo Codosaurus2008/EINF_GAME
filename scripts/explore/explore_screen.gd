@@ -1472,9 +1472,9 @@ func _input(event: InputEvent) -> void:
 		return
 	if mm and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and window == null and quests == null:
 		if mode == "foot":
-			explorer.look(mm.relative)
+			explorer.look(Prefs.turn(mm.relative))
 		elif mode == "capsule":
-			pilot.turn(mm.relative)
+			pilot.turn(Prefs.turn(mm.relative))
 		get_viewport().set_input_as_handled()
 
 
@@ -2618,7 +2618,7 @@ func _use_tool_named(n: String) -> void:
 
 func _use_tool() -> void:
 	var tool: String = TOOLS[tool_i][0]
-	var shift := Input.is_physical_key_pressed(KEY_SHIFT)
+	var shift := Prefs.held("run")
 	var tw: Wildlife = target as Wildlife if target is Wildlife else null
 	match tool:
 		"board":
@@ -3453,12 +3453,12 @@ func _update_ride(delta: float) -> void:
 	var climb := 0.0
 	var fast := false
 	if free:
-		fwd = float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S)) * 0.5
-		side = float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A))
-		fast = Input.is_physical_key_pressed(KEY_SHIFT)
-		climb = float(Input.is_physical_key_pressed(KEY_SPACE)) - float(Input.is_physical_key_pressed(KEY_C))
+		fwd = float(Prefs.held("forward")) - float(Prefs.held("back")) * 0.5
+		side = float(Prefs.held("right")) - float(Prefs.held("left"))
+		fast = Prefs.held("run")
+		climb = float(Prefs.held("jump")) - float(Prefs.held("down"))
 	# (Dec 22) Space makes a walking or swimming mount jump - higher for hoppers, bigger animals jump further
-	var space_now := free and Input.is_physical_key_pressed(KEY_SPACE)
+	var space_now := free and Prefs.held("jump")
 	if space_now and not ride_space_was and not w.flies() and not ride_air:
 		ride_air = true
 		ride_air_r = w.position.length()

@@ -66,9 +66,7 @@ static func _apply() -> void:
 static func set_volume(kind: String, v: float) -> void:
 	vol[kind] = clampf(v, 0.0, 1.0)
 	_apply()
-	var f := FileAccess.open(SETTINGS, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify(vol))
+	SafeFile.write(SETTINGS, JSON.stringify(vol))
 
 
 static func _tree() -> Node:

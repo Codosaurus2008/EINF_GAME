@@ -35,7 +35,7 @@ const WEATHER := {
 	"heat": {"name": "Heat", "fx": [["ferrum", "atk", 0.15], ["solara", "atk", 0.10], ["glacia", "hp", -0.12]]},
 	"dust": {"name": "Dust", "fx": [["pebble", "hp", 0.12], ["verdis", "dodge", 0.08], ["solara", "atk", -0.10]]},
 	"fog": {"name": "Fog", "fx": [["verdis", "atk", 0.15], ["mycelia", "hp", 0.10], ["solara", "atk", -0.10]]},
-	"solar": {"name": "Solar fire", "fx": [["solara", "atk", 0.10], ["ferrum", "hp", 0.10]], "burn": 0.012},
+	"solar": {"name": "Solar fire", "fx": [["solara", "atk", 0.10], ["ferrum", "hp", 0.10]], "burn": 0.006},
 }
 const TIMES := {
 	"day": {"name": "Day", "fx": [["solara", "atk", 0.05]]},

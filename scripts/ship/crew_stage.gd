@@ -492,24 +492,24 @@ func _file() -> void:
 	var nm := UI.label(str(u["name"]), 32, UI.INK)
 	nm.add_theme_font_override("font", UI.bold_font())
 	vb.add_child(nm)
-	vb.add_child(UI.label("%s   ·   level %d   ·   tier %s" % [Game.species_name(u), Game.level(u), Game.tier_name(Game.level(u))], 16, UI.INK_RED))
+	vb.add_child(UI.label("%s   ·   %d element%s   ·   level %d" % [Game.species_name(u), Game.elements(u), "" if Game.elements(u) == 1 else "s", Game.level(u)], 16, UI.INK_RED))
 	var els: Array = []
 	for e: String in u["species"]:
 		els.append(str(Game.planet(Game.planet_index(e))["name"]))
-	var bonus := "" if els.size() < 2 else "   (+%d %% health and attack)" % int(round(Game.ELEMENT_BONUS * 100 * (els.size() - 1)))
+	var bonus := "" if els.size() < 2 else "   (health x%.1f, attack x%.1f)" % [Game.ELEMENT_HP[els.size() - 1], Game.ELEMENT_ATK[els.size() - 1]]
 	vb.add_child(UI.wrap_label("From %s%s" % [" and ".join(els), bonus], 14, UI.INK_SOFT, 384))
 	# four bars, measured against the best of the crew
-	var st := Game.unit_stats(u)
-	var best := {"hp": 1.0, "atk": 1.0, "range": 7.0, "speed": 3.0}
+	var st := ArenaSim.sheet(u)
+	var best := {"hp": 1.0, "atk": 1.0, "far": 9.6, "speed": 3.8}
 	for o: Dictionary in Game.units:
-		var so := Game.unit_stats(o)
+		var so := ArenaSim.sheet(o)
 		best["hp"] = maxf(best["hp"], so["hp"])
 		best["atk"] = maxf(best["atk"], so["atk"])
 	var bars := Control.new()
 	bars.custom_minimum_size = Vector2(384, 104)
 	vb.add_child(bars)
-	var lines := [["Health", "%d" % st["hp"], st["hp"] / best["hp"]], ["Attack", "%d every %.1f s" % [st["atk"], st["cd"]], st["atk"] / best["atk"]],
-		["Range", "%d hex" % maxi(1, int(round(st["range"]))), st["range"] / best["range"]], ["Speed", "%.1f hex/s" % st["speed"], st["speed"] / best["speed"]]]
+	var lines := [["Health", "%d" % st["hp"], st["hp"] / best["hp"]], ["Attack", "%d every %.1f s" % [st["atk"], st["every"]], st["atk"] / best["atk"]],
+		["Reach", "%.0f m" % st["far"], st["far"] / best["far"]], ["Speed", "%.1f m/s" % st["speed"], st["speed"] / best["speed"]]]
 	bars.draw.connect(func() -> void:
 		for i in 4:
 			var y := 6.0 + i * 25.0
@@ -534,8 +534,11 @@ func _file() -> void:
 		hb.add_child(UI.strength_icon(s, 38.0))
 		var tv := VBoxContainer.new()
 		tv.add_theme_constant_override("separation", -2)
-		tv.add_child(UI.label("%s   x%.1f" % [str(Game.STRENGTHS[s]["name"]), Game.TIER_MULT[Game.tier(Game.level(u)) - 1]], 15, UI.INK))
+		tv.add_child(UI.label(str(Game.STRENGTHS[s]["name"]), 15, UI.INK))
 		tv.add_child(UI.wrap_label(str(Game.STRENGTHS[s]["desc"]), 13, UI.INK_SOFT, 318))
+		for q: Dictionary in Game.PLANETS:
+			if str(q["strength"]) == s:
+				tv.add_child(UI.wrap_label("In battle  ·  %s: %s" % [ArenaSim.POWER[str(q["id"])]["name"], ArenaSim.POWER[str(q["id"])]["desc"]], 13, UI.INK_RED, 318))
 		hb.add_child(tv)
 		sl.add_child(hb)
 	if u.get("legend", false):
@@ -553,19 +556,28 @@ func _file() -> void:
 	fb.tooltip_text = why if why != "" else "%d feedings make level %d" % [Game.FEEDS_PER_LEVEL, lv + 1]
 	fb.pressed.connect(func() -> void:
 		var was := Game.level(u)
+		var was_tier := CreatureSprites.tier_of(u)
 		if not Game.feed(u):
 			return
 		hall.refresh_header()
 		pop = 1.0
 		if model != null:
 			(model as CreatureModel).play("special")
-		if Game.level(u) != was and Game.tier(Game.level(u)) != Game.tier(was):
+		if Game.level(u) != was and CreatureSprites.tier_of(u) != was_tier:
 			_give_back()                    # (a new tier: better gear - the hall builds it anew)
 			hall.relayout()
 			_take()
 		else:
 			_file())
 	vb.add_child(fb)
+	var worn := Game.gear_of(u)
+	var ab := UI.button("Armour  ·  %s" % (ArenaSim.GEAR[worn]["name"] if worn != "" else "none yet" if Game.gear.is_empty() else "none"), UI.CYAN, Vector2(384, 38), 14)
+	ab.pressed.connect(func() -> void:
+		var ar := Armoury.open(hall, u)
+		ar.tree_exited.connect(func() -> void:
+			if is_inside_tree() and is_instance_valid(vb):
+				_file()))
+	vb.add_child(ab)
 	var low := HBoxContainer.new()
 	vb.add_child(low)
 	var br := UI.label("Breeding from level %d" % Game.BREED_MIN_LEVEL if lv < Game.BREED_MIN_LEVEL else "Ready for breeding", 13, UI.INK_SOFT if lv < Game.BREED_MIN_LEVEL else UI.INK_GREEN)

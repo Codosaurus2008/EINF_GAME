@@ -144,8 +144,6 @@ func start() -> void:
 				await test_hazards()
 			"isle_ride":
 				await test_isle_ride()
-			"battle_perf":
-				await test_battle_perf(int(parts[1]) if parts.size() > 1 else 3, parts[2] if parts.size() > 2 else "base")
 			"shot":
 				await shot(parts[1] if parts.size() > 1 else "shot")
 			"wait":
@@ -2203,142 +2201,6 @@ func _mon(m: Performance.Monitor) -> float:
 	return Performance.get_monitor(m)
 
 
-func test_battle_perf(rounds: int, tag: String) -> void:
-	seed(4242)
-	# "2d": the old presentation (pictures over the floor), anything else: the 3D one
-	BattleScreen.use_3d = tag != "2d" and not tag.begins_with("2d")
-	var n := 4                      # Verdis: a planet with props around the board
-	for i in Game.PLANETS.size():
-		if str(Game.PLANETS[i]["id"]) == planet:
-			n = i
-	if screen:
-		screen = null
-		world = null
-	main.call("show_battle", n)
-	await _wait(1.0)
-	var bs = main.get("screen")
-	if not (bs is BattleScreen):
-		result("battle_perf", false, "no battle screen")
-		return
-	bs.set("speed", 1.0)
-	var start_nodes := _mon(Performance.OBJECT_NODE_COUNT)
-	var start_objs := _mon(Performance.OBJECT_COUNT)
-	var start_mem := _mon(Performance.MEMORY_STATIC) / 1048576.0
-	var lines: Array = []
-	for r in rounds:
-		# the same armies every fight
-		var mine: Array = []
-		for i in BENCH_TEAM.size():
-			mine.append(_bench_unit(BENCH_TEAM[i], 900 + i, false))
-		bs.owned.clear()
-		bs.board.clear()
-		for i in bs.bench.size():
-			bs.bench[i] = null
-		bs.places = Game.MAX_PLACES
-		for u in mine:
-			bs.owned.append(u)
-			bs.board[u["id"]] = bs.call("_free_cell_for", u)
-		for i in BENCH_SPARE.size():
-			var su := _bench_unit(BENCH_SPARE[i], 950 + i, false)
-			bs.owned.append(su)
-			bs.bench[i] = su
-		var foes: Array = []
-		var cells := [Vector2i(1, 3), Vector2i(3, 3), Vector2i(5, 3), Vector2i(7, 3), Vector2i(0, 1), Vector2i(2, 1), Vector2i(4, 1), Vector2i(6, 1)]
-		for i in BENCH_FOES.size():
-			foes.append([_bench_unit(BENCH_FOES[i], -1000 - i, true), cells[i]])
-		bs.wave = foes
-		bs.wins = 0
-		bs.losses = 0
-		bs.timer = 999.0
-		bs.call("_refresh")
-		await _wait(2.5)                 # pictures / models built
-		if r == 0:
-			await shot("battle_%s_prep" % tag)
-			if BattleScreen.use_3d:
-				await _battle_closeups(bs, tag)
-		bs.call("_start_fight")
-		var frames: Array = []
-		var draws := 0.0
-		var objs3 := 0.0
-		var prims := 0.0
-		var samples := 0
-		var t0 := Time.get_ticks_usec()
-		var last := t0
-		var shot_done := false
-		while bs.phase == "fight" and Time.get_ticks_usec() - t0 < 40000000:
-			await get_tree().process_frame
-			var now := Time.get_ticks_usec()
-			frames.append((now - last) / 1000.0)
-			last = now
-			draws += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
-			objs3 += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME)
-			prims += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-			samples += 1
-			if r == 0 and not shot_done and (now - t0) > 3500000:
-				shot_done = true
-				await shot("battle_%s_fight" % tag)
-				last = Time.get_ticks_usec()
-		var secs := (Time.get_ticks_usec() - t0) / 1000000.0
-		frames.sort()
-		var worst: float = frames[-1] if not frames.is_empty() else 0.0
-		var low1: float = frames[int(frames.size() * 0.99)] if frames.size() > 10 else worst
-		var avg_ms := secs * 1000.0 / maxf(1.0, frames.size())
-		var line := "battle_perf %s fight %d: %.1f s, %.1f fps avg (%.1f ms), 1%% low %.1f ms, worst %.1f ms | %.0f draws, %.0f objects, %.0fk tris | nodes %d, objects %d, mem %.1f MB, video %.1f MB, tex %.1f MB, fx %d, sprites %d" % [
-			tag, r + 1, secs, frames.size() / maxf(secs, 0.001), avg_ms, low1, worst,
-			draws / maxf(1, samples), objs3 / maxf(1, samples), prims / maxf(1, samples) / 1000.0,
-			int(_mon(Performance.OBJECT_NODE_COUNT)), int(_mon(Performance.OBJECT_COUNT)),
-			_mon(Performance.MEMORY_STATIC) / 1048576.0, _mon(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0,
-			_mon(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0, bs.fx.size(), CreatureSprites.inst().entries.size()]
-		if bs.actors != null:
-			line += ", 3d models %d, 3d fx busy %d" % [bs.actors.actors.size(), bs.bfx.active_count()]
-		log_line(line)
-		lines.append(line)
-		# straight to the next fight (no result pause)
-		if bs.phase == "fight":
-			bs.sim.winner = 0
-		bs.call("_flush_presentation")
-		bs.phase = "prep"
-		bs.sim = null
-		bs.fx.clear()
-		bs.call("_reset_presentation")
-	await _wait(3.0)
-	log_line("battle_perf %s growth over %d fights: nodes %+d, objects %+d, mem %+.1f MB" % [tag, rounds,
-		int(_mon(Performance.OBJECT_NODE_COUNT) - start_nodes), int(_mon(Performance.OBJECT_COUNT) - start_objs),
-		_mon(Performance.MEMORY_STATIC) / 1048576.0 - start_mem])
-	result("battle_perf_%s" % tag, true, "%d fights measured" % rounds)
-	BattleScreen.use_3d = true
-
-
-## Close views of a few creatures on the field (their equipment and weapons), then the normal view
-func _battle_closeups(bs, tag: String) -> void:
-	var cam: Camera3D = bs.cam3
-	var keep := cam.global_transform
-	var keep_fov := cam.fov
-	var i := 0
-	for id in bs.board:
-		var u: Variant = bs.call("_unit_by_id", id)
-		if u == null:
-			continue
-		var w: Vector3 = bs.call("_world", Hex.center(bs.board[id]))
-		var h: float = bs.actors.top(u)
-		var at := w + Vector3(0, h * 0.45, 0)
-		cam.fov = 38.0
-		# (your creatures look along +x): front three-quarter, side, back three-quarter
-		for v: Array in [["front", Vector3(2.3, 0.9, 1.3)], ["side", Vector3(0.2, 0.7, 2.7)], ["back", Vector3(-2.2, 1.1, -1.2)]]:
-			var off: Vector3 = v[1]
-			cam.global_position = at + off * h
-			cam.look_at(at, Vector3.UP)
-			await _wait(0.4)
-			await shot("costume_%d_%s_%s" % [i, "_".join(u["species"]), v[0]])
-		i += 1
-	cam.global_transform = keep
-	cam.fov = keep_fov
-	await _wait(0.3)
-
-
-# ================================================================== water close-ups
-## The sea from four views (low towards the sun's road, low away from the sun, straight down,
-## the normal gameplay distance) in four weathers; FPS over the open water
 func test_water() -> void:
 	# a point on open, deep water not far from the landing place
 	var sea := Vector3.ZERO
@@ -2488,10 +2350,10 @@ func test_features() -> void:
 	var plain := Game.temp_unit([planet], "plain", 1, 7001)
 	var st0 := Game.unit_stats(plain)
 	var st1 := Game.unit_stats(u)
-	var sim0 := BattleSim.new()
-	sim0.setup([[u, Vector2i(1, 6)]], [[Game.temp_unit(["pebble"], "foe", 1, -7002), Vector2i(1, 1)]], {})
-	var haste := float(sim0.fighters[0]["fx"].get("haste", 0.0))
-	var dodge := float(sim0.fighters[0]["fx"].get("dodge", 0.0))
+	var sim0 := ArenaSim.new()
+	sim0.setup([[u, Vector2i(1, 6)]], [[Game.temp_unit(["pebble"], "foe", 1, -7002), Vector2i(1, 1)]], {}, 0)
+	var haste := float(sim0.fighters[0].fx.get("haste", 0.0))
+	var dodge := float(sim0.fighters[0].fx.get("dodge", 0.0))
 	log_line("creature traits %s: hp %.0f vs %.0f, haste %.2f, dodge %.2f" % [str(u.get("traits", [])), st1["hp"], st0["hp"], haste, dodge])
 	result("trait_creature", u.get("traits", []) == ["storm", "night"] and haste >= 0.15 and dodge >= 0.1, str(u.get("traits", [])))
 	# ---- 2. team bonuses
@@ -2499,12 +2361,12 @@ func test_features() -> void:
 	var g2 := Game.temp_unit(["glacia"], "g2", 1, 7011)
 	var v1 := Game.temp_unit(["verdis"], "v1", 1, 7012)
 	var foe := Game.temp_unit(["pebble"], "foe", 1, -7013)
-	var s1 := BattleSim.new()
-	s1.setup([[g1, Vector2i(0, 6)], [v1, Vector2i(2, 6)]], [[foe, Vector2i(0, 1)]], {})
-	var s2 := BattleSim.new()
-	s2.setup([[g1, Vector2i(0, 6)], [g2, Vector2i(1, 6)], [v1, Vector2i(2, 6)]], [[foe, Vector2i(0, 1)]], {})
-	var arm1 := float(s1.fighters[0]["fx"].get("armor", 0.0))
-	var arm2 := float(s2.fighters[0]["fx"].get("armor", 0.0))
+	var s1 := ArenaSim.new()
+	s1.setup([[g1, Vector2i(0, 6)], [v1, Vector2i(2, 6)]], [[foe, Vector2i(0, 1)]], {}, 0)
+	var s2 := ArenaSim.new()
+	s2.setup([[g1, Vector2i(0, 6)], [g2, Vector2i(1, 6)], [v1, Vector2i(2, 6)]], [[foe, Vector2i(0, 1)]], {}, 0)
+	var arm1 := float(s1.fighters[0].fx.get("armor", 0.0))
+	var arm2 := float(s2.fighters[0].fx.get("armor", 0.0))
 	log_line("team bonus: 1 Glacia armor %.2f, 2 Glacia armor %.2f; %s" % [arm1, arm2, str(BattleField.synergies([g1, g2, v1]))])
 	result("synergy", absf(arm2 - arm1 - 0.10) < 0.001, "Ice wall +%.2f" % (arm2 - arm1))
 	# ---- 3. the battlefield
@@ -2512,12 +2374,12 @@ func test_features() -> void:
 	var um := Game.temp_unit(["aquora"], "um", 1, -7021)
 	um["umbra"] = true
 	var fd := {"weather": "rain", "wname": "Rain", "time": "night"}
-	var s3 := BattleSim.new()
-	s3.setup([[aq, Vector2i(0, 6)]], [[um, Vector2i(0, 1)]], fd)
-	var s4 := BattleSim.new()
-	s4.setup([[aq, Vector2i(0, 6)]], [[um, Vector2i(0, 1)]], {})
-	var k_me := float(s3.fighters[0]["atk"]) / float(s4.fighters[0]["atk"])
-	var k_umbra := float(s3.fighters[1]["atk"]) / float(s4.fighters[1]["atk"])
+	var s3 := ArenaSim.new()
+	s3.setup([[aq, Vector2i(0, 6)]], [[um, Vector2i(0, 1)]], fd, 0)
+	var s4 := ArenaSim.new()
+	s4.setup([[aq, Vector2i(0, 6)]], [[um, Vector2i(0, 1)]], {}, 0)
+	var k_me := float(s3.fighters[0].dmg) / float(s4.fighters[0].dmg)
+	var k_umbra := float(s3.fighters[1].dmg) / float(s4.fighters[1].dmg)
 	var lines: Array = []
 	for ln: Array in BattleField.describe(fd):
 		lines.append(str(ln[0]))
@@ -2573,16 +2435,16 @@ func test_features() -> void:
 	for e: Array in finale:
 		if (e[0] as Dictionary).get("boss", false):
 			boss_ok = true
-	var fs := BattleSim.new()
-	fs.setup(team, finale, BattleField.roll(Game.SUN, rng))
+	var fs := ArenaSim.new()
+	fs.setup(team, finale, BattleField.roll(Game.SUN, rng), 0)
 	var phases: Array = []
 	var burns := 0
-	while fs.winner == -1 and fs.time < 60.0:
-		fs.step(0.05)
+	while fs.winner == -1 and fs.time < 130.0:
+		fs.step(0.033)
 		for e: Dictionary in fs.events:
 			if e["type"] == "phase":
 				phases.append(str(e["text"]))
-			elif e["type"] == "text" and str(e.get("text", "")) == "burn":
+			elif e["type"] == "dmg" and int(e["src"]) == -1:
 				burns += 1
 		fs.events.clear()
 	log_line("Sun finale (simulated): boss in wave %s, winner %d after %.1f s, phases %s, burn ticks %d" % [str(boss_ok), fs.winner, fs.time, str(phases), burns])
