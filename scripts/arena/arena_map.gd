@@ -1,13 +1,13 @@
 class_name ArenaMap
 extends RefCounted
-## The place of a battle: a floor of square tiles with things to hide behind. The right half is the left
-## half turned around, so nobody has the better side.
+## The place of a battle, seen from above: a field of square tiles, higher than wide. You come from below,
+## the others from above. The upper half is the lower half turned around, so nobody has the better side.
 ##   #  rock: stops everybody and every shot        x  cover: the same, but it breaks after a few hits
 ##   b  bushes: whoever stands in them is not seen  ~  water, lava, a charged pool: nobody walks there,
 ##                                                     shots fly over it
 
-const W := 25
-const H := 15
+const W := 15
+const H := 19
 const TILE := 1.5
 const FREE := 0
 const WALL := 1
@@ -15,105 +15,58 @@ const COVER := 2
 const BUSH := 3
 const POOL := 4
 const COVER_HP := 4.0                # full volleys a piece of cover stands
+const ZONE := 3                      # so many rows at each end are always free: there the teams begin
 
-## The left halves, with the middle column (13 x 15)
+## The lower halves: first the row across the middle, last your own edge
 const PLANS := [
 	# the crossing
-	[".............",
-	"....bb.......",
-	"...#.....xx..",
-	"...#...b.....",
-	".......b...#.",
-	"....x......#.",
-	"....x..~.....",
-	".......~....x",
-	"....x..~.....",
-	"....x......#.",
-	"...b...b...#.",
-	"...b...b.....",
-	"...#.....xx..",
-	"...#.bb......",
-	"............."],
+	["#..~~..x..~~..#",
+	"#.............#",
+	"....#.....#....",
+	".xx.#.bbb.#.xx.",
+	"......bbb......",
+	"..b.........b..",
+	"..bb..#x#..bb.."],
 	# two lanes
-	[".............",
-	"......bb.....",
-	"...xx.....#..",
-	"..........#..",
-	"....#..b..#bb",
-	"....#..b.....",
-	"...........x.",
-	"...b..##...~~",
-	"...........x.",
-	"....#..b.....",
-	"....#..b..#bb",
-	"..........#..",
-	"...xx.....#..",
-	"......bb.....",
-	"............."],
+	["...#..~~~..#...",
+	".x.#..~~~..#.x.",
+	".x...........x.",
+	".....#.b.#.....",
+	"bb...#.b.#...bb",
+	"bb...........bb",
+	"....xx...xx...."],
 	# the courtyard
-	[".............",
-	"...b.....#...",
-	"...b..x..#..b",
-	"......x.....b",
-	"...#.....~...",
-	"...#..b..~...",
-	"......b.....x",
-	"...x....#...x",
-	"......b.....x",
-	"...#..b..~...",
-	"...#.....~...",
-	"......x.....b",
-	"...b..x..#..b",
-	"...b.....#...",
-	"............."],
+	["xx...b.#.b...xx",
+	".....b...b.....",
+	"..##.......##..",
+	"..#..~~.~~..#..",
+	".....~...~.....",
+	"bb.....x.....bb",
+	"bb..#..x..#..bb"],
 	# the slalom
-	[".............",
-	"...#..b...x..",
-	"...#..b...x..",
-	".......#.....",
-	"...x...#..b..",
-	"...x......b.#",
-	".....~......#",
-	"...b.~~...x..",
-	".....~......#",
-	"...x......b.#",
-	"...x...#..b..",
-	".......#.....",
-	"...#..b...x..",
-	"...#..b...x..",
-	"............."],
+	["..~~...#...~~..",
+	"..~............",
+	"......xx...###.",
+	".bb............",
+	".bb..#...bb....",
+	".....#...bb..x.",
+	"..x..........x."],
 	# the thicket
-	[".............",
-	"...bb...bb...",
-	"...bb.#.bb...",
-	"......#....x.",
-	"...x.......x.",
-	"...x..bb.....",
-	"......bb..#.~",
-	"...#......#.~",
-	"......bb..#.~",
-	"...x..bb.....",
-	"...x.......x.",
-	"......#....x.",
-	"...bb.#.bb...",
-	"...bb...bb...",
-	"............."],
+	["bb..#.bbb.#..bb",
+	"bb....bbb....bb",
+	"...x.......x...",
+	"...x..~~~..x...",
+	".#...........#.",
+	".#..bb...bb..#.",
+	"....bb.#.bb...."],
 	# the quarry
-	[".............",
-	"...##........",
-	"...#...xx..b.",
-	".......x...b.",
-	"....b.....#..",
-	"....b..~..#.x",
-	"...x...~.....",
-	"...x......b.#",
-	"...x...~.....",
-	"....b..~..#.x",
-	"....b.....#..",
-	".......x...b.",
-	"...#...xx..b.",
-	"...##........",
-	"............."],
+	["...xx.~~~.xx...",
+	"...............",
+	".##..#...#..##.",
+	"..#....b....#..",
+	"......bbb......",
+	"x..#.......#..x",
+	"x....bx.xb....x"],
 ]
 ## What the pools and the cover are on every planet
 const POOLS := {"pebble": "dust", "glacia": "ice water", "mycelia": "slime", "aquora": "the sea", "verdis": "a pond", "ferrum": "lava",
@@ -138,9 +91,10 @@ func setup(which: int) -> void:
 	for y in H:
 		for x in W:
 			var k := FREE
-			# (the middle column is its own mirror image: its upper half counts)
-			var left := x < W / 2 or (x == W / 2 and y <= H / 2)
-			var c := str(rows[y])[x] if left else str(rows[H - 1 - y])[W - 1 - x]
+			# (the row across the middle is its own mirror image: its left half counts)
+			var low := y > H / 2 or (y == H / 2 and x <= W / 2)
+			var q := Vector2i(x, y - H / 2) if low else Vector2i(W - 1 - x, H / 2 - y)
+			var c := str(rows[q.y])[q.x] if q.y < rows.size() else "."
 			match c:
 				"#":
 					k = WALL

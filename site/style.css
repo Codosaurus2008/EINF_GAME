@@ -85,6 +85,10 @@ h1 { font-size: clamp(4rem, 17.4vw, 16rem); line-height: 0.9; letter-spacing: -0
 .stop figure { margin: 0; grid-column: 1 / -1; position: relative; z-index: 1; }
 .stop figure img { width: 100%; border-radius: 4px; }
 figcaption { margin-top: 0.7rem; font-size: 1rem; opacity: 0.85; text-align: right; }
+/* one large picture, two smaller ones under it */
+.shots { grid-column: 1 / -1; position: relative; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1.5rem, 3vw, 2.5rem) clamp(1rem, 2vw, 2rem); }
+.stop .shots figure { grid-column: auto; }
+.stop .shots figure:first-child { grid-column: 1 / -1; }
 /* the light is stronger than the writing here: its words stand on the bright end */
 .solara { background: linear-gradient(to bottom, var(--voltara), #b48a80 16rem, var(--solara) 30rem); color: var(--ink); }
 .solara .globe { margin-top: 5rem; }
@@ -121,6 +125,7 @@ footer p { border-top: 2px solid rgb(42 32 19 / 0.25); padding-top: 1.4rem; max-
 	.stop figure { margin-inline: calc(var(--gutter) * -1); }
 	.stop figure img { border-radius: 0; }
 	figcaption { margin-inline: var(--gutter); text-align: left; }
+	.shots { grid-template-columns: 1fr; }
 	.hero > img { object-position: 68% 100%; }
 	.hero::after { background: linear-gradient(to bottom, var(--night) 0, rgb(16 19 28 / 0) 34%), linear-gradient(to top, var(--night) 18%, rgb(16 19 28 / 0.72) 42%, rgb(16 19 28 / 0) 64%); }
 }

@@ -2,16 +2,13 @@ class_name BattleScreen
 extends Control
 ## Battle for planet `planet_n`. A battle is several combats (rounds):
 ## 1. Prepare (30 s): buy creatures in the shop below, buy more places, drag them onto your
-##    half of the hex board. You can already see the enemy wave.
+##    side of the arena (below). You can already see the enemy wave at the other end.
 ## 2. Fight (Jan 1): in an arena with rocks, crates and tall grass. You steer one of your creatures
 ##    yourself, all the others think for themselves (ArenaView, ArenaSim, ArenaBrain).
 ## 3. Win a combat: coins (more after every win). Lose: one life is gone.
 ## Win WIN_ROUNDS combats before your lives run out and the planet is free.
 
-const S := 28.0                       # hex radius in pixels
-const ORIGIN := Vector2(458, 64)      # centre of hex (0, 0): the board is centred on the screen
-const BENCH_Y := 462.0
-const BENCH_STEP := 62.0              # bench slots are centred under the board
+const SPOT := 1.25                    # so near (m) a creature or a place is meant by the mouse
 const SHOP_TOP := 574.0               # (about) the top of the shop, always shown at the bottom
 const CARD_SIZE := Vector2(192, 100)   # every shop card has exactly this size (also "sold" ones)
 const SIDE_W := 156.0                 # width of the coins / seats / lock column of the shop
@@ -46,6 +43,7 @@ var sim: ArenaSim = null
 var arena: ArenaView = null
 var stage: ArenaStage = null     # the arena of this combat, built while you prepare
 var plan := 0                    # which one it is
+var fade: ColorRect = null
 var replay := false              # this planet is free already: fought for the fight, nothing can be lost
 var lead := -999                 # the creature you steer (unit id)
 var rotated := 0
@@ -206,7 +204,7 @@ func _build_panel() -> void:
 	wave_l = UI.label("", 15, UI.RED.lightened(0.3))
 	wave_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wrow.add_child(wave_l)
-	wrow.add_child(UI.info_button("The training team", TRAINING, UI.RED) if _training() else UI.info_button("A friend's team", FRIENDLY_INFO, UI.RED) if _friendly() else UI.info_button("The Umbra", "The Umbra of this combat stand on the right half of the board. They are as strong as the best creatures one can have here: the more elements they wear, the stronger.\n\nPoint at a creature (yours or theirs) to see its elements, health and attack. Right-click it for its strengths.", UI.RED.lightened(0.2)))
+	wrow.add_child(UI.info_button("The training team", TRAINING, UI.RED) if _training() else UI.info_button("A friend's team", FRIENDLY_INFO, UI.RED) if _friendly() else UI.info_button("The Umbra", "The Umbra of this combat wait at the other end of the arena. They are as strong as the best creatures one can have here: the more elements they wear, the stronger.\n\nPoint at a creature (yours or theirs) to see its elements, health and attack. Right-click it for its strengths.", UI.RED.lightened(0.2)))
 	foe_box = VBoxContainer.new()
 	foe_box.add_theme_constant_override("separation", 3)
 	right.add_child(foe_box)
@@ -241,7 +239,7 @@ func _update_side() -> void:
 	var hl := UI.label("Team bonuses", 15, UI.CYAN)
 	hl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(hl)
-	head.add_child(UI.info_button("Team bonuses", "Put 2 creatures of the same element on the board and all of them get that element's bonus; with 4 it is twice as strong. A hybrid counts for each of its elements.\n\nOnly creatures on the board count, not the bench." , UI.CYAN))
+	head.add_child(UI.info_button("Team bonuses", "Take 2 creatures of the same element into the arena and all of them get that element's bonus; with 4 it is twice as strong. A hybrid counts for each of its elements.\n\nOnly creatures in the arena count, not the reserve." , UI.CYAN))
 	var units: Array = []
 	for id in board:
 		var u: Variant = _unit_by_id(id)
@@ -249,7 +247,7 @@ func _update_side() -> void:
 			units.append(u)
 	var syn := BattleField.synergies(units)
 	if syn.is_empty():
-		side_box.add_child(UI.label("Place creatures on the board", 12, UI.SOFT))
+		side_box.add_child(UI.label("No creatures placed yet", 12, UI.SOFT))
 	var almost: Array = []
 	for sy: Dictionary in syn:
 		var el := str(sy["el"])
@@ -271,7 +269,7 @@ func _update_side() -> void:
 		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		l.mouse_filter = Control.MOUSE_FILTER_PASS
-		l.tooltip_text = "%s (%d on the board): %s" % [sy["name"], c, sy["desc"]]
+		l.tooltip_text = "%s (%d placed): %s" % [sy["name"], c, sy["desc"]]
 		row.add_child(l)
 	if not almost.is_empty():
 		side_box.add_child(UI.wrap_label("One more of these for a bonus: " + ", ".join(almost), 12, UI.SOFT, 280))
@@ -326,20 +324,46 @@ func _side_veils(units: Array) -> void:
 		foe_box.add_child(row)
 		row.add_child(UI.strength_icon(str(pl["strength"]), 20.0))
 		var own := Game.units.filter(func(u: Dictionary) -> bool: return (u["species"] as Array).has(e)).size()
-		row.add_child(UI.label("torn by %s: %s" % [pl["name"], "%d of yours" % n if n > 0 else "nobody on the board yet" if own > 0 else "you have nobody!"], 13, UI.GREEN if n > 0 else UI.ORANGE if own > 0 else UI.RED))
+		row.add_child(UI.label("torn by %s: %s" % [pl["name"], "%d of yours" % n if n > 0 else "nobody placed yet" if own > 0 else "you have nobody!"], 13, UI.GREEN if n > 0 else UI.ORANGE if own > 0 else UI.RED))
 
 
-## The arena of this combat, small: where the rocks, the crates, the grass and the water are
+## Who waits for you there (left), and the arena of this combat seen from above (right)
 func _side_map() -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	foe_box.add_child(row)
+	var foes := Control.new()
+	foes.custom_minimum_size = Vector2(118, 138)
+	foes.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(foes)
+	var l := wave.duplicate()
+	foes.draw.connect(func() -> void:
+		for i in l.size():
+			var u: Dictionary = l[i][0]
+			var two := l.size() > 3
+			var c := Vector2((28.0 + (i % 2) * 58.0) if two else 56.0, 24.0 + (i / 2 if two else i) * 46.0)
+			var ring := BattleFX.col(str(u["veil"])) if str(u.get("veil", "")) != "" else Color(UI.RED, 0.7)
+			foes.draw_circle(c, 20.0, Color(0.50, 0.36, 0.33, 0.95), true, -1.0, true)
+			CreatureSprites.draw(foes, u, c + Vector2(0, 3), 15.0, -1.0, "")
+			foes.draw_arc(c, 20.0, 0, TAU, 36, ring, 2.0, true)
+			var n := Game.elements(u)
+			for k in n:
+				var q := c + Vector2((k - (n - 1) * 0.5) * 8.0, 20.0)
+				foes.draw_circle(q, 4.2, Color(0.05, 0.04, 0.04), true, -1.0, true)
+				foes.draw_circle(q, 3.2, BattleFX.col(str(u["species"][k])), true, -1.0, true))
+	foes.create_tween().set_loops().tween_callback(foes.queue_redraw).set_delay(0.15)
 	var c := Control.new()
-	c.custom_minimum_size = Vector2(230, 142)
+	var k := 7.0
+	c.custom_minimum_size = Vector2(ArenaMap.W * k, ArenaMap.H * k + 4.0)
 	c.mouse_filter = Control.MOUSE_FILTER_PASS
-	c.tooltip_text = "The arena: rocks (dark), crates (brown), tall grass (green), %s (blue). You come from the left." % str(ArenaMap.POOLS.get(str(Game.PLANETS[planet_n]["id"]), "water"))
+	c.tooltip_text = "The arena from above: rocks (grey), crates (brown), tall grass (green), %s (blue). You come from below." % str(ArenaMap.POOLS.get(str(Game.PLANETS[planet_n]["id"]), "water"))
 	var m := ArenaMap.new()
 	m.setup(plan)
 	c.draw.connect(func() -> void:
-		var k := 9.0
+		var half := ArenaMap.ZONE * k
 		c.draw_rect(Rect2(0, 2, ArenaMap.W * k, ArenaMap.H * k), Color(0.86, 0.80, 0.66, 0.16))
+		c.draw_rect(Rect2(0, 2, ArenaMap.W * k, half), Color(UI.RED, 0.28))
+		c.draw_rect(Rect2(0, 2 + ArenaMap.H * k - half, ArenaMap.W * k, half), Color(UI.CYAN, 0.30))
 		for y in ArenaMap.H:
 			for x in ArenaMap.W:
 				var col := Color.TRANSPARENT
@@ -353,11 +377,8 @@ func _side_map() -> void:
 					ArenaMap.POOL:
 						col = Color("#4f8fb4")
 				if col.a > 0.0:
-					c.draw_rect(Rect2(x * k + 0.5, 2 + y * k + 0.5, k - 1.0, k - 1.0), col)
-		for i in 3:
-			c.draw_circle(Vector2(6, 2 + (4 + i * 3.5) * k), 2.5, UI.CYAN)
-			c.draw_circle(Vector2(ArenaMap.W * k - 6, 2 + (4 + i * 3.5) * k), 2.5, UI.RED))
-	foe_box.add_child(c)
+					c.draw_rect(Rect2(x * k + 0.5, 2 + y * k + 0.5, k - 1.0, k - 1.0), col))
+	row.add_child(c)
 
 
 func _toggle_menu() -> void:
@@ -456,7 +477,7 @@ func _build_shop() -> void:
 	coins_l = UI.label("", 16, UI.GOLD)
 	coins_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	crow.add_child(coins_l)
-	crow.add_child(UI.info_button("The shop", "Buy creatures for this battle with battle coins: your own creatures (\"yours\") and volunteers from freed planets. A creature costs one coin for every element it has; its level costs nothing.\n\nA bought creature goes to a free seat on the board, else to the bench. Seats: how many creatures may fight - \"+Seat\" buys one more.\n\nRotate: five other creatures for %d coin. The shop also changes after every combat; the lock keeps it as it is.\n\nSell: drag one of your creatures onto the shop - you get its price back." % Game.ROTATE_PRICE, UI.CYAN))
+	crow.add_child(UI.info_button("The shop", "Buy creatures for this battle with battle coins: your own creatures (\"yours\") and volunteers from freed planets. A creature costs one coin for every element it has; its level costs nothing.\n\nA bought creature goes to your side of the arena if a seat is free, else into the reserve (the round places above the shop). Seats: how many creatures may fight - \"+Seat\" buys one more.\n\nRotate: five other creatures for %d coin. The shop also changes after every combat; the lock keeps it as it is.\n\nSell: drag one of your creatures onto the shop - you get its price back." % Game.ROTATE_PRICE, UI.CYAN))
 	var srow := HBoxContainer.new()
 	srow.add_theme_constant_override("separation", 4)
 	side.add_child(srow)
@@ -696,8 +717,8 @@ func _cell_taken(cell: Vector2i) -> bool:
 
 ## Close fighters in front (rows 4-5), long range in the back (rows 6-7)
 func _free_cell_for(u: Dictionary) -> Vector2i:
-	var rng: float = Game.unit_stats(u)["range"]
-	var rows: Array = [4, 5, 6, 7] if rng <= 1.5 else [7, 6, 5, 4]
+	var far := float(ArenaSim.sheet(u)["far"])
+	var rows: Array = [4, 5, 6, 7] if far < 7.7 else [6, 7, 5, 4]
 	var order := [3, 5, 1, 6, 2, 7, 0, 4]
 	for y in rows:
 		for x in order:
@@ -714,55 +735,72 @@ func _remove_from_slots(u: Dictionary) -> void:
 			bench[i] = null
 
 
-## Hex units on the board -> screen (projected from the 3D floor)
-func _px(p: Vector2) -> Vector2:
-	return _proj(_world(p))
+## Where a place of the arena is: in the world, and on the screen
+func _spot(cell: Vector2i) -> Vector3:
+	var p := ArenaSim.place(cell)
+	return ArenaView.AT + Vector3(p.x, 0.0, p.y)
 
 
 func _cell_px(cell: Vector2i) -> Vector2:
-	return _px(Hex.center(cell))
+	return _proj(_spot(cell))
 
 
-func _bench_px(i: int) -> Vector2:
-	return _proj(_bench_world(i))
-
-
+## The place the mouse means (also a little beside it, as long as it is on that side)
 func _cell_at(p: Vector2) -> Vector2i:
+	if p.y > SHOP_TOP - 4.0 or _bench_at(p) >= 0:
+		return Vector2i(-1, -1)
 	var w := _floor_at(p)
-	var hp := _hex_of(w)
 	var best := Vector2i(-1, -1)
-	var bd := 0.9
+	var bd := 2.2
 	for y in Game.BOARD_ROWS:
 		for x in Game.BOARD_COLS:
 			var c := Vector2i(x, y)
-			var d := Hex.center(c).distance_to(hp)
+			var d := _spot(c).distance_to(w)
 			if d < bd:
 				bd = d
 				best = c
 	return best
 
 
+## The reserve: round places above the shop
+func _bench_px(i: int) -> Vector2:
+	return Vector2(40.0 + i * 52.0, SHOP_TOP - 34.0)
+
+
 func _bench_at(p: Vector2) -> int:
-	var w := _floor_at(p)
 	for i in Game.BENCH_SIZE:
-		var bw := _bench_world(i)
-		if Vector2(w.x, w.z).distance_to(Vector2(bw.x, bw.z)) < 0.95:
+		if _bench_px(i).distance_to(p) < 26.0:
 			return i
 	return -1
+
+
+## The creature whose body is under the mouse: the nearest one to you counts
+func _body_at(p: Vector2, l: Array) -> Variant:
+	var best: Variant = null
+	var low := -INF
+	for e: Array in l:
+		var foot := _cell_px(e[1])
+		var k := _scale_w(_spot(e[1]))
+		var tall := (actors.top(e[0]) if actors != null else 1.6) * k
+		if Rect2(foot.x - 0.75 * k, foot.y - tall, 1.5 * k, tall + 0.4 * k).has_point(p) and foot.y > low:
+			low = foot.y
+			best = e[0]
+	return best
 
 
 func _unit_at(p: Vector2) -> Variant:
 	if arena != null:
 		return null
-	var cell := _cell_at(p)
-	if cell.x >= 0:
-		for id in board:
-			if board[id] == cell:
-				return _unit_by_id(id)
-		if phase == "prep":
-			for w in wave:
-				if w[1] == cell:
-					return w[0]
+	var l: Array = []
+	for id in board:
+		var u: Variant = _unit_by_id(id)
+		if u != null:
+			l.append([u, board[id]])
+	if phase == "prep":
+		l.append_array(wave)
+	var hit: Variant = _body_at(p, l)
+	if hit != null:
+		return hit
 	var bi := _bench_at(p)
 	if bi >= 0:
 		return bench[bi]
@@ -777,10 +815,6 @@ func _banner(text: String, col: Color) -> void:
 	banner_c = col
 	banner_l.reset_size()
 	banner_l.queue_redraw()
-
-
-func _radius(u: Dictionary) -> float:
-	return minf(Art.unit_radius(u, 19.0), 25.0)
 
 
 # ================================================================== rounds
@@ -805,13 +839,15 @@ func _next_arena() -> void:
 		stage.queue_free()
 	var m := ArenaMap.new()
 	m.setup(plan)
+	Prof.note("arena %d" % plan)
 	stage = ArenaStage.new()
 	stage.position = ArenaView.AT
 	vp.add_child(stage)
 	stage.build(str(Game.PLANETS[planet_n]["id"]), m, planet_n)
 	_battle_meadow(str(Game.PLANETS[planet_n]["id"]), stage, m)
+	stage.set_prep(1.0)
 	if stage.is_inside_tree():
-		stage.warm(board3)
+		stage.warm(vp)
 
 
 ## The creature you will steer: the one you clicked, or the strongest on the board
@@ -867,18 +903,13 @@ func _start_fight() -> void:
 	arena.practice = str(duel.get("mode", "")) == "practice"
 	menu_box.visible = false
 	_show_panels(false)
-	board3.visible = false
-	sun3.directional_shadow_max_distance = 46.0
-	# (never so dark that you cannot see who stands there, also at night and in a storm)
-	sun3.light_energy = maxf(sun3.light_energy, 0.62)
-	var lum := maxf(env3.ambient_light_color.srgb_to_linear().get_luminance(), 0.04)
-	env3.ambient_light_energy = maxf(env3.ambient_light_energy, 0.150 / lum)
 	add_child(arena)
 	var n := 0
 	for f in sim.fighters:
 		if f.team == 0 and int(f.u["id"]) == first:
 			n = f.idx
 	arena.begin(n)
+	Prof.note("the fight begins")
 	arena.over.connect(_end_fight)
 	top_layer.move_to_front()
 	_refresh()
@@ -893,11 +924,26 @@ func _leave_arena() -> void:
 	bfx.clear()
 	for key in actors.actors:
 		actors.revive(actors.actors[key]["u"])
-	board3.visible = true
-	sun3.directional_shadow_max_distance = 70.0
-	_field_look()
+	if weather_fx != null and is_instance_valid(weather_fx):
+		weather_fx.position = Vector3(0, weather_fx.position.y, 0)
 	_show_panels(true)
 	_fit_camera()
+	_dark()
+
+
+## The picture comes back out of the dark (another arena stands there now)
+func _dark() -> void:
+	if fade == null:
+		fade = ColorRect.new()
+		fade.color = Color(0.02, 0.02, 0.025)
+		fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(fade)
+		move_child(fade, layer.get_index() + 1)
+	fade.modulate.a = 1.0
+	var tw := create_tween()
+	tw.tween_interval(0.12)
+	tw.tween_property(fade, "modulate:a", 0.0, 0.55)
 
 
 func _show_panels(on: bool) -> void:
@@ -945,7 +991,6 @@ func _next_round() -> void:
 		_roll_shop()
 	banner_l.text = ""
 	_new_wave()
-	board3.set_darkness(clampf(1.0 - 0.8 * wins / float(Game.WIN_ROUNDS), 0.1, 1.0))
 	_refresh()
 
 
@@ -1300,7 +1345,7 @@ func _drop_drag() -> void:
 	drag_u = null
 
 
-## Drop a dragged creature on a hex, a bench slot, or the shop (= sell)
+## Drop a dragged creature on a place of the arena, in the reserve, or on the shop (= sell)
 func _drop(p: Vector2) -> void:
 	var u: Dictionary = drag_u
 	drag_u = null
@@ -1354,41 +1399,58 @@ func _drop(p: Vector2) -> void:
 
 # ================================================================== drawing (over the 3D view)
 func _draw_layer() -> void:
-	var font := UI.font()
-	var ec := _cell_px(Vector2i(0, 1))
-	if banner_l.text == "":
-		_text(font, ec + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, 1)))), "the Umbra" if not _friendly() else ("" if _stationing() else "training team" if _training() else str(duel["name"]) + "'s team"), 200, 14, Color(UI.RED).lightened(0.3))
-	var mc := _cell_px(Vector2i(0, Game.BOARD_ROWS - 2))
-	if banner_l.text == "":
-		_text(font, mc + Vector2(-100, -62 * _k(Hex.center(Vector2i(0, Game.BOARD_ROWS - 2)))), "your crew", 200, 14, Color(UI.CYAN).lightened(0.3))
-	# the hex under a dragged creature lights up (on the 3D floor)
-	var drag_cell := Vector2i(-1, -1)
+	var font := UI.bold_font()
+	if banner_l.text == "" and not _stationing():
+		var up := _proj(_spot(Vector2i(0, 0)) + Vector3(0, 2.3, 0))
+		var who := "the Umbra" if not _friendly() else "training team" if _training() else str(duel["name"]) + "'s team"
+		_text(font, Vector2(540, maxf(up.y - 4.0, 66.0)), who, 200, 15, Color(UI.RED).lightened(0.35))
+	# while you hold a creature: the places where it can stand, and the one it will take
 	if drag_u != null:
-		drag_cell = _cell_at(get_local_mouse_position())
-		if drag_cell.y < Game.BOARD_ROWS / 2:
-			drag_cell = Vector2i(-1, -1)
-	_light_cell(drag_cell)
-	# bench label
-	var b0 := _bench_px(0)
-	if _friendly():
-		pass
-	else:
-		_text(font, b0 + Vector2(-210, -8), "BENCH", 150, 15, UI.SOFT, HORIZONTAL_ALIGNMENT_RIGHT)
-		_text(font, b0 + Vector2(-210, 10), "does not fight", 150, 11, Color(UI.SOFT, 0.8), HORIZONTAL_ALIGNMENT_RIGHT)
-
+		var over := _cell_at(get_local_mouse_position())
+		for y in range(Game.BOARD_ROWS / 2, Game.BOARD_ROWS):
+			for x in Game.BOARD_COLS:
+				var c := Vector2i(x, y)
+				_ground_ring(_spot(c), 0.62 if c == over else 0.20, Color(UI.GOLD, 0.95) if c == over else Color(0.75, 0.93, 0.98, 0.55), c == over)
+	_draw_bench(font)
 	_draw_prep()
-	for i in bench.size():
-		var u: Variant = bench[i]
-		if u != null and (drag_u == null or drag_u["id"] != u["id"]) and not shown3d.has(u["id"]):
-			_unit_on(u, _bench_px(i), _scale_w(_bench_world(i)) / S, 0, 1.0)
 	# the one you will steer
 	var li := _lead_id()
 	if phase == "prep" and board.has(li) and (drag_u == null or int(drag_u["id"]) != li) and not _stationing():
-		var lw := _world(Hex.center(board[li]))
+		var lw := _spot(board[li])
 		var lu: Variant = _unit_by_id(li)
 		var lp := _proj(lw + Vector3(0, actors.top(lu) if lu != null else 1.6, 0)) + Vector2(0, -10.0 + sin(t * 3.5) * 3.0)
 		layer.draw_colored_polygon(PackedVector2Array([lp, lp + Vector2(-9, -13), lp + Vector2(9, -13)]), UI.GOLD)
 		_text(font, lp + Vector2(-60, -18), "you", 120, 15, UI.GOLD)
+
+
+## A ring that lies on the ground
+func _ground_ring(at: Vector3, r: float, c: Color, fill := false) -> void:
+	var l := PackedVector2Array()
+	for i in 28:
+		var a := i * TAU / 28.0
+		l.append(_proj(at + Vector3(cos(a) * r, 0.03, sin(a) * r)))
+	if fill:
+		layer.draw_colored_polygon(l, Color(c, 0.28))
+	l.append(l[0])
+	layer.draw_polyline(l, c, 2.5 if fill else 1.5, true)
+
+
+## The reserve: creatures you have bought but that do not fight
+func _draw_bench(font: Font) -> void:
+	if _friendly():
+		return
+	var any := bench.any(func(u: Variant) -> bool: return u != null)
+	if not any and drag_u == null:
+		return
+	_text(font, _bench_px(0) + Vector2(-24, -31), "Reserve", 200, 13, UI.SOFT, HORIZONTAL_ALIGNMENT_LEFT)
+	var m := get_local_mouse_position()
+	for i in bench.size():
+		var c := _bench_px(i)
+		layer.draw_circle(c, 23.0, Color(0.07, 0.065, 0.06, 0.78), true, -1.0, true)
+		layer.draw_arc(c, 23.0, 0, TAU, 40, UI.GOLD if drag_u != null and c.distance_to(m) < 26.0 else Color(0.85, 0.80, 0.68, 0.45), 1.8, true)
+		var u: Variant = bench[i]
+		if u != null and (drag_u == null or drag_u["id"] != u["id"]):
+			CreatureSprites.draw(layer, u, c + Vector2(0, 3), 15.0, 1.0, "")
 
 
 ## Above the panels: the creature you drag (over the shop: it is sold when you drop it)
@@ -1404,7 +1466,7 @@ func _draw_top() -> void:
 		var what := "Sell: +%d coins" % Game.unit_price(drag_u) if not _friendly() else "Back to the crew"
 		top_layer.draw_string_outline(font, m + Vector2(-100, -44), what, HORIZONTAL_ALIGNMENT_CENTER, 200, UI.fs(15), 5, Color.BLACK)
 		top_layer.draw_string(font, m + Vector2(-100, -44), what, HORIZONTAL_ALIGNMENT_CENTER, 200, UI.fs(15), UI.GOLD)
-	Art.draw_unit(top_layer, drag_u, m, _radius(drag_u), 0, t, 1.0)
+	CreatureSprites.draw(top_layer, drag_u, m, 26.0, 1.0, "")
 
 
 func _text(font: Font, at: Vector2, txt: String, width: float, size: int, col: Color, align := HORIZONTAL_ALIGNMENT_CENTER) -> void:
@@ -1413,10 +1475,9 @@ func _text(font: Font, at: Vector2, txt: String, width: float, size: int, col: C
 
 
 ## A creature standing on the floor at screen point `foot`, k = its size factor there
-func _unit_on(u: Dictionary, foot: Vector2, k: float, team: int, facing: float, pose := "") -> float:
-	var r := _radius(u) * k
-	Art.draw_unit(layer, u, foot - Vector2(0, r * 0.95), r, team, t, facing, pose, true, actors != null)
-	return r
+func _unit_on(u: Dictionary, foot: Vector2, k: float, team: int) -> void:
+	var r := minf(Art.unit_radius(u, 19.0), 25.0) * k / 34.0
+	CreatureSprites.draw(layer, u, foot - Vector2(0, r * 0.95), r, 1.0 if team == 0 else -1.0, "")
 
 
 ## Where a dragged creature can be dropped to sell it: the shop
@@ -1425,41 +1486,27 @@ func _sell_zone() -> Rect2:
 
 
 func _draw_prep() -> void:
-	var items: Array = []
-	for w in wave:
-		items.append([w[0], w[1], 1, -1.0])
+	var items: Array = wave.map(func(w: Array) -> Array: return [w[0], w[1], 1])
 	for id in board:
-		if drag_u != null and drag_u["id"] == id:
-			continue
 		var u: Variant = _unit_by_id(id)
-		if u != null:
-			items.append([u, board[id], 0, 1.0])
-	# back to front
-	items.sort_custom(func(a, b): return Hex.center(a[1]).x < Hex.center(b[1]).x)
+		if u != null and (drag_u == null or drag_u["id"] != id):
+			items.append([u, board[id], 0])
+	items.sort_custom(func(a: Array, b: Array) -> bool: return (a[1] as Vector2i).y < (b[1] as Vector2i).y)
 	for it: Array in items:
-		var cell: Vector2i = it[1]
-		if shown3d.has(it[0]["id"]):
-			continue
-		_unit_on(it[0], _cell_px(cell), _k(Hex.center(cell)), int(it[2]), float(it[3]))
+		if not shown3d.has(it[0]["id"]):
+			_unit_on(it[0], _cell_px(it[1]), _scale_w(_spot(it[1])), int(it[2]))
 
 
 # ================================================================== the 3D battlefield
-## The fight happens on a real floor: a 3D scene (own world) with the ground of the planet you
-## are freeing (its colours, rocks and plants around the board, its sky, sun and haze), the hex
-## board and the bench lying on it as tiles. A camera looks down at it at an angle. The
-## creatures are drawn over it (CreatureSprites) standing on their tiles, smaller further away.
-const BOARD_PITCH := 46.0              # camera angle above the floor (degrees)
-const BENCH_GAP := 1.6                 # bench row: metres in front of the board
-const BENCH_STEP_M := 2.0              # metres between bench tiles
+## You choose your team in the arena where the fight will be: a 3D scene (own world) with the ground of the
+## planet, its rocks, plants, sky and sun. While you choose, the camera looks up the whole field from behind
+## your side; when the fight begins it flies down to your creature (ArenaView).
+const PREP_PITCH := 35.0               # camera angle above the floor (degrees)
 
 var vp: SubViewport
 var cam3: Camera3D
 var view3d: TextureRect
 var layer: Control                     # the 2D drawing over the 3D view (creatures, bars, effects)
-var board3: BattleBoard
-var lit_cell := Vector2i(-1, -1)
-var bc := Vector2.ZERO                 # board centre (hex units)
-var bench_z := 0.0
 
 
 func _build_3d() -> void:
@@ -1467,9 +1514,6 @@ func _build_3d() -> void:
 	var pid := str(pl["id"])
 	# (Dec 22) the planet's natural colours, a little richer (its "vivid" original was neon)
 	var biome: Dictionary = Biomes.get_biome(pid)
-	var last := Hex.center(Vector2i(Game.BOARD_COLS - 1, Game.BOARD_ROWS - 1))
-	bc = Vector2((last.x + Hex.SQ3 * 0.5) * 0.5, last.y * 0.5)
-	bench_z = (last.x + Hex.SQ3 * 0.5) - bc.x + BENCH_GAP
 	vp = SubViewport.new()
 	var ws := Vector2i(get_window().size) if get_window() else Vector2i(1280, 720)
 	vp.size = Vector2i(maxi(ws.x, 1280), maxi(ws.y, 720))
@@ -1529,7 +1573,7 @@ func _build_3d() -> void:
 	# (one shadow map for the whole board: the default 4 cascades drew every creature 4 more
 	# times for its shadow - the board is small and seen from one fixed camera)
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	sun.directional_shadow_max_distance = 70.0
+	sun.directional_shadow_max_distance = 52.0
 	vp.add_child(sun)
 	sun3 = sun
 	base_look = {"sun_e": sun.light_energy, "sun_c": sun.light_color, "amb_e": env.ambient_light_energy, "amb_c": env.ambient_light_color,
@@ -1565,24 +1609,17 @@ func _build_3d() -> void:
 	else:
 		var veg := Color(mk.get("deep", low)).lerp(mk.get("light", high), 0.35)
 		ground.material_override = Looks.flat_ground(pid, _calm(_grey(_soil_of(pid, steep), 0.5 if pid == "ferrum" else 0.2), 0.2), _calm(_grey(veg, 0.5 if pid == "ferrum" else 0.2), 0.16), clampf(float(mk.get("cover", 0.3)), 0.0, 0.92), false, Color("#ff5a14") * 0.12 if pid == "ferrum" else Color.BLACK)
-	# (Dec 22) the board stands on a raised stone arena - the ground lies a step lower
-	ground.position.y = -ARENA_H
 	vp.add_child(ground)
-	# (Dec 24) the arena: slabs of the planet's stone in a frame - your half and the Umbra's
-	board3 = BattleBoard.new()
-	vp.add_child(board3)
-	var cells := []
-	for y in Game.BOARD_ROWS:
-		for x in Game.BOARD_COLS:
-			var c := Vector2i(x, y)
-			cells.append([c, _world(Hex.center(c)), y >= Game.BOARD_ROWS / 2])
-	var seats := []
-	for q in Game.BENCH_SIZE:
-		seats.append(_bench_world(q))
-	board3.build(pid, Color(pl["accent"]), cells, seats)
-	board3.set_darkness(1.0, true)
+	# (Jan 1) one faint lamp over everything, always on: the graphics driver has one program for a surface
+	# with a lamp near it and another one without. When the first flash of a fight made it change, the
+	# picture stood still for seconds
+	var lamp := OmniLight3D.new()
+	lamp.position = Vector3(0, 9, 0)
+	lamp.omni_range = 70.0
+	lamp.light_energy = 0.03
+	lamp.light_specular = 0.0
+	vp.add_child(lamp)
 	_scatter_props(biome, Color(pl["accent"]))
-	_battle_meadow(pid)
 	actors = BattleActors.new()
 	vp.add_child(actors)
 	bfx = BattleFX.new()
@@ -1596,8 +1633,6 @@ func _build_3d() -> void:
 	if is_inside_tree():                 # (Commission only wants the place, not the page)
 		_fit_camera()
 
-
-const ARENA_H := 0.35                  # (Dec 22) the arena stands this high over the ground
 
 
 ## A colour a little more saturated (the board's ground should not look washed out)
@@ -1619,14 +1654,12 @@ func _scatter_props(biome: Dictionary, accent: Color) -> void:
 	rng.seed = planet_n * 977 + 5
 	var made := 0
 	var tries := 0
-	# (Dec 22) only a hint of the planet: a few plants and rocks behind the arena and far to its
-	# sides, never where they could stand in front of the board or hang over it
-	while made < 10 and tries < 400:
+	# only a hint of the planet: a few plants and rocks behind the arena and beside it, never where they
+	# could stand in front of it
+	while made < 16 and tries < 400:
 		tries += 1
-		var p := Vector3(rng.randf_range(-26.0, 26.0), -ARENA_H, rng.randf_range(-30.0, bench_z))
-		var behind := p.z < -12.5
-		var beside := absf(p.x) > 13.0 and p.z < bench_z - 4.0
-		if not (behind or beside):
+		var p := Vector3(rng.randf_range(-30.0, 30.0), 0.0, rng.randf_range(-38.0, 6.0))
+		if absf(p.x) < ArenaMap.W * ArenaMap.TILE * 0.5 + 3.5 and p.z > -ArenaMap.H * ArenaMap.TILE * 0.5 - 4.0:
 			continue
 		var kind: String = kinds[rng.randi() % kinds.size()]
 		var n: Node3D = WorldProps.make(kind, rng, accent)
@@ -1660,10 +1693,9 @@ static func _soil_of(pid: String, steep: Color) -> Color:
 
 
 ## Real grass and flowers of the planet around the arena, thick at its foot and to the sides
-func _battle_meadow(pid: String, where: Node3D = null, m: ArenaMap = null) -> void:
+func _battle_meadow(pid: String, into: Node3D, m: ArenaMap) -> void:
 	if not Meadow.KIND.has(pid):
 		return
-	var into: Node = vp if where == null else where
 	var conf: Dictionary = Meadow.KIND[pid]
 	ExploreShaders.ensure_globals()
 	var rng := RandomNumberGenerator.new()
@@ -1687,22 +1719,13 @@ func _battle_meadow(pid: String, where: Node3D = null, m: ArenaMap = null) -> vo
 	var fbuf: Array = []
 	for f in fl:
 		fbuf.append(PackedFloat32Array())
-	var half := Vector2(9.2, bench_z)
-	if m != null:
-		half = Vector2(ArenaMap.W, ArenaMap.H) * ArenaMap.TILE * 0.5
-	var y0 := -ARENA_H if m == null else 0.0
-	for i in 5200 if m == null else 9500:
-		var p := Vector2(rng.randf_range(-34.0, 34.0), rng.randf_range(-34.0, 24.0))
-		if m != null:
-			p = Vector2(rng.randf_range(-27.0, 27.0), rng.randf_range(-20.0, 17.0))
+	var half := Vector2(ArenaMap.W, ArenaMap.H) * ArenaMap.TILE * 0.5
+	for i in 11500:
+		var p := Vector2(rng.randf_range(-31.0, 31.0), rng.randf_range(-40.0, 19.0))
 		var d := maxf(absf(p.x) - half.x, absf(p.y) - half.y)
-		if m == null:
-			# never on the arena or the bench
-			if absf(p.x) < half.x + 1.6 and p.y > -half.y - 1.2 and p.y < half.y + 2.6:
-				continue
-		elif d < 0.0:
+		if d < 0.0:
 			# between the rocks: short and thin, so that one can see who stands there
-			if conf.get("bare", false) or m.kind(p) != ArenaMap.FREE or m.kind(p + Vector2(0.25, 0.25)) == ArenaMap.POOL or m.kind(p - Vector2(0.25, 0.25)) == ArenaMap.POOL or rng.randf() < 0.45:
+			if conf.get("bare", false) or m.kind(p) != ArenaMap.FREE or m.kind(p + Vector2(0.25, 0.25)) == ArenaMap.POOL or m.kind(p - Vector2(0.25, 0.25)) == ArenaMap.POOL or rng.randf() < 0.35:
 				continue
 		if rng.randf() > exp(-maxf(d, 0.0) * 0.045):
 			continue
@@ -1712,18 +1735,18 @@ func _battle_meadow(pid: String, where: Node3D = null, m: ArenaMap = null) -> vo
 		var a := rng.randf() * TAU
 		var tone := clampf(patch.get_noise_2dv(p * 2.3 + Vector2(40, 9)) * 0.9 + 0.5, 0.0, 1.0)
 		var c := deep.lerp(light, tone).lerp(dry, maxf(0.0, patch.get_noise_2dv(p * 1.4 + Vector2(7, 70))) * 0.8)
-		# (in the arena every kind of tuft has its own third of the field: what you do not see is not drawn)
-		var bi := i % 3 if m == null else clampi(int((p.x + 27.0) / 18.0), 0, 2)
+		# (every kind of tuft has its own third of the field: what you do not see is not drawn)
+		var bi := 0 if p.y < -13.0 else 1 if p.y < 2.0 else 2
 		var b: PackedFloat32Array = bufs[bi]
 		if grown:
-			b.append_array(PackedFloat32Array([cos(a), 0, sin(a), p.x, 0, 1, 0, y0, -sin(a), 0, cos(a), p.y, c.r, c.g, c.b, rng.randf_range(0.7, 1.15) * (0.55 if m != null and d < 0.0 else 1.0)]))
+			b.append_array(PackedFloat32Array([cos(a), 0, sin(a), p.x, 0, 1, 0, 0.0, -sin(a), 0, cos(a), p.y, c.r, c.g, c.b, rng.randf_range(0.7, 1.15) * (0.55 if d < 0.0 else 1.0)]))
 			bufs[bi] = b
 		if not grown or rng.randf() < (0.22 if nd.is_empty() else 0.05):
 			var q := int(clampf((patch.get_noise_2dv(p * 0.8 + Vector2(90, 5)) * 0.8 + 0.5) * fl.size(), 0, fl.size() - 1))
 			var s := rng.randf_range(1.0, 1.5) * (1.0 if nd.is_empty() else 1.7)
 			var fc: Color = Color(fl[q][1]).srgb_to_linear()
 			var fb: PackedFloat32Array = fbuf[q]
-			fb.append_array(PackedFloat32Array([cos(a) * s, 0, sin(a) * s, p.x + 0.15, 0, s, 0, y0, -sin(a) * s, 0, cos(a) * s, p.y + 0.1, 1, 1, 1, 1, fc.r, fc.g, fc.b, 1.0]))
+			fb.append_array(PackedFloat32Array([cos(a) * s, 0, sin(a) * s, p.x + 0.15, 0, s, 0, 0.0, -sin(a) * s, 0, cos(a) * s, p.y + 0.1, 1, 1, 1, 1, fc.r, fc.g, fc.b, 1.0]))
 			fbuf[q] = fb
 	for i in 3:
 		var tm := Meadow.tuft_mesh(rng, 14, 2)
@@ -1757,21 +1780,16 @@ func _field_mm(m: Mesh, buf: PackedFloat32Array, per: int, into: Node) -> void:
 	into.add_child(mi)
 
 
-## Moves the camera back along its angle until the board and the bench fit between the menus
+## Moves the camera back along its angle until both teams stand between the bar above and the shop
 func _fit_camera() -> void:
 	var pts: Array = []
 	for c: Vector2i in [Vector2i(0, 0), Vector2i(Game.BOARD_COLS - 1, 0), Vector2i(0, Game.BOARD_ROWS - 1), Vector2i(Game.BOARD_COLS - 1, Game.BOARD_ROWS - 1)]:
-		var w := _world(Hex.center(c))
-		# (Dec 22: tighter fit - the board fills the screen, little landscape around it)
-		pts.append(w + Vector3(-0.9, 0, -0.9))
-		pts.append(w + Vector3(0.9, 0, 0.9))
-		pts.append(w + Vector3(-0.9, 1.2, -0.9))
-	pts.append(_bench_world(0) + Vector3(-1.0, 0, 1.0))
-	pts.append(_bench_world(Game.BENCH_SIZE - 1) + Vector3(1.0, 0, 1.0))
-	var target := Vector3(0, 0, bench_z * 0.18)
-	var dir := Vector3(0, sin(deg_to_rad(BOARD_PITCH)), cos(deg_to_rad(BOARD_PITCH)))
-	# (Dec 22) fit, then move the aim so the board + bench sit in the middle of the free area
-	# (between the top bar and the shop), and fit again - the board fills the screen
+		var w := _spot(c)
+		pts.append(w + Vector3(0, 0, 0.5))
+		pts.append(w + Vector3(0, 1.9, 0))
+	var target := Vector3(0, 0, 2.0)
+	var dir := Vector3(0, sin(deg_to_rad(PREP_PITCH)), cos(deg_to_rad(PREP_PITCH)))
+	# (fit, then move the aim so that everything sits in the middle of the free area, and fit again)
 	var area := _fit_area()
 	var hi := 90.0
 	for pass_i in 4:
@@ -1795,13 +1813,13 @@ func _fit_camera() -> void:
 			y1 = maxf(y1, q.y)
 		var off := (y0 + y1) * 0.5 - area.get_center().y      # pixels, + = content too low
 		var ppm := _scale_w(target)
-		target.z += off / maxf(ppm, 1.0) / sin(deg_to_rad(BOARD_PITCH))
+		target.z += off / maxf(ppm, 1.0) / sin(deg_to_rad(PREP_PITCH))
 	cam3.position = target + dir * hi
 	cam3.look_at(target, Vector3.UP)
 
 
 func _fit_area() -> Rect2:
-	return Rect2(20, 70, 1240, SHOP_TOP - 76.0)
+	return Rect2(6, 74, 1268, SHOP_TOP - 74.0 - 30.0)
 
 
 func _fits(pts: Array) -> bool:
@@ -1814,20 +1832,6 @@ func _fits(pts: Array) -> bool:
 	return true
 
 
-## Board (hex units) -> floor (metres). The board lies sideways: your rows (the high ones) on
-## the left, the Umbra's on the right; the columns run from the back to the front.
-func _world(p: Vector2) -> Vector3:
-	return Vector3(-(p.y - bc.y), 0.0, p.x - bc.x)
-
-
-func _hex_of(w: Vector3) -> Vector2:
-	return Vector2(w.z + bc.x, -w.x + bc.y)
-
-
-func _bench_world(i: int) -> Vector3:
-	return Vector3((i - (Game.BENCH_SIZE - 1) / 2.0) * BENCH_STEP_M, 0.0, bench_z)
-
-
 ## 3D point -> screen (interface coordinates 1280 x 720)
 func _proj(w: Vector3) -> Vector2:
 	return cam3.unproject_position(w) * Vector2(1280, 720) / Vector2(vp.size)
@@ -1836,10 +1840,6 @@ func _proj(w: Vector3) -> Vector2:
 ## Pixels per metre on the screen at a floor point (things further back are drawn smaller)
 func _scale_w(w: Vector3) -> float:
 	return (_proj(w + Vector3(0.5, 0, 0)) - _proj(w - Vector3(0.5, 0, 0))).length()
-
-
-func _k(p: Vector2) -> float:
-	return _scale_w(_world(p)) / S
 
 
 ## Where on the floor the mouse points (y = 0), or a far point
@@ -1852,15 +1852,6 @@ func _floor_at(screen: Vector2) -> Vector3:
 	return o + d * (-o.y / d.y)
 
 
-## Highlights the hex under a dragged creature (on your half)
-func _light_cell(c: Vector2i) -> void:
-	if c == lit_cell:
-		return
-	board3.light(lit_cell, false)
-	lit_cell = c
-	board3.light(c, true)
-
-
 # ================================================================== the 3D presentation
 ## Every creature on the field this frame: models placed, turned, walking or idle
 func _update_actors(delta: float) -> void:
@@ -1870,21 +1861,15 @@ func _update_actors(delta: float) -> void:
 	if arena != null:                # (ArenaView has put everybody where they are)
 		actors.end_frame(delta)
 		return
-	var right := Vector3(1, 0, 0)
+	var away := Vector3(0, 0, -1)       # (your team looks up the field, the others down)
 	for w in wave:
-		_put(w[0], _world(Hex.center(w[1])), -right, 1, 0.0, delta)
+		_put(w[0], _spot(w[1]), -away, 1, 0.0, delta)
 	for id in board:
 		if drag_u != null and drag_u["id"] == id:
 			continue
 		var u: Variant = _unit_by_id(id)
 		if u != null:
-			_put(u, _world(Hex.center(board[id])), right, 0, 0.0, delta)
-	for i in bench.size():
-		var bu: Variant = bench[i]
-		if bu != null and (drag_u == null or drag_u["id"] != bu["id"]):
-			var bw := _bench_world(i)
-			if actors.place(bu, bw, bw + Vector3(0, 0, 4), 0, 0.0, Vector3.INF, delta, false):
-				shown3d[bu["id"]] = true
+			_put(u, _spot(board[id]), away, 0, 0.0, delta)
 	actors.end_frame(delta)
 
 
@@ -1945,21 +1930,22 @@ func _field_look() -> void:
 		"heat", "solar":
 			sun_c = sun_c.lerp(Color("#ffb070"), 0.3)
 			hor = hor.lerp(Color("#ffa050"), 0.3)
-	# (Dec 24) the light is only tinted, never coloured; when it gets dark your floodlights go on
+	# (Dec 24) the light is only tinted, never coloured; it never gets really dark
 	sun3.light_energy = sun_e
 	sun3.light_color = _grey(sun_c, 0.45)
 	env3.ambient_light_energy = amb_e
 	env3.ambient_light_color = _grey(amb_c, 0.40)
-	var dim := 1.0 if time == "night" else (0.32 if time == "dusk" else 0.02)
-	if weather in ["storm", "rain"]:
-		dim = maxf(dim, 0.24)
+	# (Jan 1: less light from everywhere and more from the sun - the ground looked pale and flat)
 	if time == "day":
-		env3.ambient_light_energy *= 0.86
-		sun3.light_energy *= 0.92
-	board3.flood(dim)
+		env3.ambient_light_energy *= 0.66
+		sun3.light_energy *= 1.12
+	# (never so dark that you cannot see who stands there, also at night and in a storm)
+	sun3.light_energy = maxf(sun3.light_energy, 0.62)
+	var lum := maxf(env3.ambient_light_color.srgb_to_linear().get_luminance(), 0.04)
+	env3.ambient_light_energy = maxf(env3.ambient_light_energy, 0.125 / lum)
 	sky3.sky_top_color = top
 	sky3.sky_horizon_color = hor
-	env3.fog_density = fog
+	env3.fog_density = fog * 0.45
 	env3.fog_light_color = hor
 	# particles over the board
 	if weather_fx != null and is_instance_valid(weather_fx):
@@ -1981,7 +1967,7 @@ func _field_look() -> void:
 	p.amount = 420 if kind == "rain" else 260
 	p.lifetime = 1.4 if kind == "rain" else 4.0
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	p.emission_box_extents = Vector3(16, 0.5, 14)
+	p.emission_box_extents = Vector3(17, 0.5, 17)
 	p.position = Vector3(0, 11 if kind != "embers" else 0.3, 0)
 	p.local_coords = true
 	var mesh := QuadMesh.new()
@@ -2026,7 +2012,6 @@ func _field_look() -> void:
 	mesh.material = mat
 	p.mesh = mesh
 	vp.add_child(p)
-	p.global_position = _world(bc) + p.position
 	weather_fx = p
 
 
@@ -2042,7 +2027,7 @@ func _first_guides() -> void:
 
 
 # ================================================================== friendly fights (Dec 30)
-const HOW := "Win %d combats before your %d lives are gone, and %s is free.\n\n1. Prepare (%d s): take creatures from the shop and put them on your half of the board (left). Click one of them: that is the one you will steer.\n\n2. Fight in the arena, every creature for itself:\nW A S D run,  mouse aim,  left button attack\nright button or Space: hold = aim its strength, let go = use it\nE hypercharge (hybrids),  Q steer another one,  F call the others\nRocks stop everything, crates break, nobody sees you in tall grass.\n\n3. A won combat brings battle coins, a lost one costs a life."
+const HOW := "Win %d combats before your %d lives are gone, and %s is free.\n\n1. Prepare (%d s): take creatures from the shop and put them on your side of the arena (below). Click one of them: that is the one you will steer.\n\n2. Fight in the arena, every creature for itself:\nW A S D run,  mouse aim,  left button attack\nright button or Space: hold = aim its strength, let go = use it\nE hypercharge (hybrids),  Q steer another one,  F call the others\nRocks stop everything, crates break, nobody sees you in tall grass.\n\n3. A won combat brings battle coins, a lost one costs a life."
 const VEILS := "From Mycelia on, the Umbra wear veils. A veil lets almost nothing through - until a creature hits it that carries the element the veil was made against. Then it is torn for a few seconds, for everybody.\n\nWhich element that is stands here, for every combat another one. So you need creatures from every planet; a hybrid can tear the veils of all its elements."
 const FRIENDLY_INFO := "One combat against the team a friend has left behind - they do not have to be there.\n\nTake up to five of your creatures (below) and drag them where they shall stand. Drop one on the cards to put it back.\n\nThe weaker team is lifted until both are equally strong. So it does not matter who has played longer: it is decided in the arena. You steer one creature, the others and your friend's whole team think for themselves.\n\nThe first fight against a friend every day makes your friendship grow, and the first win of the day pays shards."
 

@@ -238,7 +238,7 @@ func _close_big() -> void:
 
 
 # ================================================================== the board comparison
-## The same creatures on battle hexes at the size they have in a battle (or at army-window
+## The same creatures side by side at the size they had in the first battles (or at army-window
 ## size): Classic, 2D drawings and 3D models side by side
 func _toggle_board() -> void:
 	if board:
@@ -283,12 +283,10 @@ func _draw_board() -> void:
 		for y in rows:
 			for x in 3:
 				var cell := Vector2i(x, y if not board_big else y + 2)
-				var cp := origin + Hex.center(Vector2i(x, y)) * hs
+				var cp := origin + Vector2(1.75 * (x + 0.5), 1.5 * y) * hs
 				var mine := cell.y >= 2
-				var pts := Hex.corners(cp, hs - 1.5)
-				board.draw_colored_polygon(pts, Color(UI.CYAN, 0.12) if mine else Color(UI.RED, 0.1))
-				pts.append(pts[0])
-				board.draw_polyline(pts, Color(UI.CYAN, 0.35) if mine else Color(UI.RED, 0.3), 1.5, true)
+				board.draw_circle(cp, hs * 0.8, Color(UI.CYAN, 0.12) if mine else Color(UI.RED, 0.1), true, -1.0, true)
+				board.draw_arc(cp, hs * 0.8, 0, TAU, 40, Color(UI.CYAN, 0.35) if mine else Color(UI.RED, 0.3), 1.5, true)
 		Art.style = styles[si]
 		var drawn: Array = []
 		for i in BOARD_UNITS.size():
@@ -299,7 +297,7 @@ func _draw_board() -> void:
 				if row < 2:
 					continue
 				row -= 2
-			var cp2 := origin + Hex.center(Vector2i(cell2.x, row)) * hs
+			var cp2 := origin + Vector2(1.75 * (cell2.x + 0.5), 1.5 * row) * hs
 			drawn.append([cp2.y, i, cp2])
 		drawn.sort_custom(func(a, c): return a[0] < c[0])
 		for dr: Array in drawn:

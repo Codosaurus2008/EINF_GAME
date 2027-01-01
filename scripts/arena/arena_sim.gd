@@ -4,7 +4,8 @@ extends RefCounted
 ## run, aim and shoot freely between rocks, bushes and water. You steer one of them (the screen fills in
 ## what you press), the others think for themselves (ArenaBrain) - on both sides with the same rules.
 ##
-## Lengths are metres, x to the right (the Umbra come from there), y towards the viewer.
+## Lengths are metres, x to the right, y towards the viewer: your team comes from below (y > 0), the Umbra
+## from above.
 ## EVERY CREATURE has a magazine of three attacks that refills, and
 ##   its STRENGTH (power): filled by hitting; one big thing its element can do, a hybrid takes turns
 ##   HYPERCHARGE (hyper): only hybrids; for some seconds faster and stronger, and all its strengths at once
@@ -76,7 +77,7 @@ class Fighter:
 	var pos := Vector2.ZERO
 	var vel := Vector2.ZERO          # how it really moves (m/s, smoothed: others aim with it)
 	var push := Vector2.ZERO         # thrown back
-	var face := Vector2.RIGHT
+	var face := Vector2.UP
 	var hp := 100.0
 	var max_hp := 100.0
 	var shield := 0.0
@@ -232,15 +233,23 @@ func _enter(u: Dictionary, cell: Vector2i, team: int) -> void:
 	if u.get("boss", false):
 		f.r = 0.95
 		f.speed = 2.7
-	# the place on the board: its row is how far in front it stands, its column the lane
-	var rows := Game.BOARD_ROWS
-	var front := clampf((rows / 2.0 - absf(cell.y - (rows - 1) * 0.5)) / (rows / 2.0 - 0.5), 0.0, 1.0)
-	var lane := (cell.x - (Game.BOARD_COLS - 1) * 0.5) / ((Game.BOARD_COLS - 1) * 0.5)
-	var x := ArenaMap.W * ArenaMap.TILE * 0.5 - 1.2 - 3.0 * front
-	f.pos = Vector2(-x if team == 0 else x, lane * (ArenaMap.H * ArenaMap.TILE * 0.5 - 2.4) * (1.0 if team == 0 else -1.0))
-	f.face = Vector2.RIGHT if team == 0 else Vector2.LEFT
+	f.pos = place(cell)
+	f.face = Vector2.UP if team == 0 else Vector2.DOWN
 	f.aim = f.face * 4.0
 	fighters.append(f)
+
+
+## Where a creature stands when a combat begins. cell: column 0 .. 7 from left to right; row 0 .. 3 for the
+## team above (3 = in front), 4 .. 7 for the one below (4 = in front)
+static func place(cell: Vector2i) -> Vector2:
+	var x := (cell.x - (Game.BOARD_COLS - 1) * 0.5) * (ArenaMap.W * ArenaMap.TILE - 3.4) / (Game.BOARD_COLS - 1)
+	var edge := ArenaMap.H * ArenaMap.TILE * 0.5
+	var back := edge - 0.85
+	var front := edge - ArenaMap.ZONE * ArenaMap.TILE + 0.45
+	var half := Game.BOARD_ROWS / 2
+	if cell.y >= half:
+		return Vector2(x, lerpf(front, back, (cell.y - half) / float(half - 1)))
+	return Vector2(x, -lerpf(back, front, cell.y / float(half - 1)))
 
 
 ## Nobody begins inside a rock or inside somebody else
@@ -310,7 +319,7 @@ func sees(team: int, f: Fighter) -> bool:
 func light() -> float:
 	if time < night_at:
 		return 99.0
-	return lerpf(20.0, 4.2, clampf((time - night_at) / (NIGHT_END - NIGHT_AT), 0.0, 1.0))
+	return lerpf(18.5, 4.2, clampf((time - night_at) / (NIGHT_END - NIGHT_AT), 0.0, 1.0))
 
 
 func tears(f: Fighter, o: Fighter) -> bool:

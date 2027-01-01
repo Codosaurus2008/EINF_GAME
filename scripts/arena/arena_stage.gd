@@ -9,13 +9,13 @@ const TALL := 1.15                   # the grass one hides in
 const LOOK := {
 	"pebble": ["#857a6c", "#5e5436", "#b5a268", "#2a2622", "#5a5148", 0.0, 0.12, "#7d6a4c"],
 	"glacia": ["#8fb2c6", "#6f93a8", "#dcecf3", "#0d3a55", "#4fa0c4", 0.05, 0.25, "#6c7c86"],
-	"mycelia": ["#6d5a78", "#2f4a5e", "#7fb0a8", "#21402a", "#7fd060", 0.35, 0.30, "#6e5a60"],
+	"mycelia": ["#6d5a78", "#2f4a5e", "#7fb0a8", "#16301f", "#58963e", 0.12, 0.30, "#6e5a60"],
 	"aquora": ["#8c8570", "#3f6426", "#9ab84c", "#0b3f55", "#3fa6b4", 0.04, 0.55, "#8a6c48"],
 	"verdis": ["#6e7264", "#2c5a1e", "#7fae36", "#16301f", "#4f7a4c", 0.02, 0.22, "#76603c"],
-	"ferrum": ["#54504e", "#5a3018", "#b07838", "#5e1402", "#ff8a24", 0.85, 0.35, "#5c5f66"],
+	"ferrum": ["#54504e", "#5a3018", "#b07838", "#2c0a04", "#f2641a", 0.85, 0.35, "#5c5f66"],
 	"voltara": ["#5c5a80", "#4a4a78", "#a8a4d8", "#1c1a4a", "#6f94e8", 0.6, 0.9, "#4e5068"],
-	"solara": ["#b08652", "#8a6630", "#e0c070", "#a04a08", "#ffd060", 0.8, 0.4, "#9a7644"],
-	"sun": ["#4a3026", "#6a2c10", "#d07020", "#6e1802", "#ff9a28", 1.1, 0.6, "#5a4438"],
+	"solara": ["#b08652", "#8a6630", "#e0c070", "#8a3a06", "#f0a83c", 0.55, 0.4, "#9a7644"],
+	"sun": ["#4a3026", "#6a2c10", "#d07020", "#3c0e02", "#f07a1c", 0.95, 0.6, "#5a4438"],
 }
 const FLOOR := "shader_type spatial;
 render_mode depth_draw_never, shadows_disabled;
@@ -23,13 +23,18 @@ uniform sampler2D mask : filter_linear, repeat_disable;   // R pool, G grass, B 
 uniform sampler3D noise3 : filter_linear, repeat_enable;
 uniform vec2 size = vec2(37.5, 22.5);
 uniform vec3 deep : source_color; uniform vec3 light : source_color; uniform vec3 line : source_color;
-uniform float glow = 0.0; uniform float flow = 0.3; uniform float lit = 99.0;
+uniform float glow = 0.0; uniform float flow = 0.3; uniform float lit = 99.0; uniform float prep = 0.0; uniform float zone = 4.5;
 varying vec3 lp;
 void vertex() { lp = VERTEX; }
 float nz(vec3 p) { return texture(noise3, p).r; }
 void fragment() {
 	vec2 uv = lp.xz / size + 0.5;
 	vec4 m = texture(mask, clamp(uv, vec2(0.002), vec2(0.998)));
+	// (round corners: the pools are not square)
+	vec2 o = vec2(0.62) / size;
+	float soft = (texture(mask, uv + vec2(o.x, 0.0)).r + texture(mask, uv - vec2(o.x, 0.0)).r + texture(mask, uv + vec2(0.0, o.y)).r + texture(mask, uv - vec2(0.0, o.y)).r
+		+ texture(mask, uv + o * 0.75).r + texture(mask, uv - o * 0.75).r + texture(mask, uv + vec2(o.x, -o.y) * 0.75).r + texture(mask, uv + vec2(-o.x, o.y) * 0.75).r) * 0.125;
+	m.r = mix(m.r, soft, 0.72);
 	vec2 q = abs(lp.xz) - size * 0.5;
 	float out_d = max(q.x, q.y);
 	float inside = 1.0 - smoothstep(-0.02, 0.02, out_d);
@@ -43,11 +48,20 @@ void fragment() {
 	float wave = a * 0.6 + b * 0.4;
 	float crest = smoothstep(0.50, 0.66, wave);
 	vec3 water = mix(deep, light, smoothstep(0.36, 0.64, wave) * 0.55 + crest * 0.25);
+	// (what glows has a dark crust with bright cracks)
+	float crack = 1.0 - smoothstep(0.0, 0.075, abs(wave - 0.5));
+	water = mix(water, mix(deep, light, crack * 0.95 + smoothstep(0.56, 0.72, wave) * 0.5), step(0.5, glow));
 	float rim = smoothstep(0.80, 0.53, e) * pool;
 	water = mix(water, mix(light, vec3(0.9), 0.25), rim * 0.60);
 	float stone = smoothstep(0.02, 0.85, m.b) * inside;
 	float grass = smoothstep(0.05, 0.7, m.g) * inside;
 	float mark = (1.0 - smoothstep(0.03, 0.06, abs(out_d + 0.35))) * step(0.34, fract((lp.x + lp.z) * 0.33)) * (0.55 + 0.45 * n);
+	// while you choose: where the two teams begin, yours below
+	float zd = size.y * 0.5 - zone - abs(lp.z);
+	float band = (1.0 - smoothstep(-0.04, 0.04, zd)) * inside * prep;
+	float edge = (1.0 - smoothstep(0.035, 0.07, abs(zd))) * inside * prep;
+	float glowz = exp(min(zd, 0.0) * 0.9) * band;
+	vec3 side = lp.z > 0.0 ? vec3(0.20, 0.62, 0.74) : vec3(0.78, 0.16, 0.08);
 	// beyond the light it is dark, and the dark comes closer
 	float d = length(lp.xz) + (nz(vec3(lp.xz * 0.11, TIME * 0.04)) - 0.5) * 2.4;
 	float dark = smoothstep(lit - 0.5, lit + 1.3, d);
@@ -58,11 +72,14 @@ void fragment() {
 	col = mix(col, line, mark * (1.0 - pool));
 	al = max(al, mark * 0.60);
 	al = max(al, smoothstep(0.0, 5.0, out_d) * 0.30);
+	float za = max(edge * 0.95, band * 0.10 + glowz * 0.26) * (1.0 - pool);
+	col = mix(col, side, za / max(za + al * (1.0 - za), 0.001));
+	al = max(al, za);
 	col = mix(col, vec3(0.045, 0.020, 0.085), dark);
 	al = mix(al, max(al, 0.90), dark);
 	al = max(al, rimd * 0.8);
 	ALBEDO = col;
-	EMISSION = water * glow * (0.25 + crest * 0.9 + rim * 0.5) * pool * (1.0 - dark) + vec3(0.42, 0.16, 0.95) * rimd * 0.9;
+	EMISSION = side * (edge * 0.55 + glowz * 0.05) + water * glow * (glow > 0.5 ? 0.15 + crack * 1.25 + rim * 0.35 : 0.25 + crest * 0.9 + rim * 0.5) * pool * (1.0 - dark) + vec3(0.42, 0.16, 0.95) * rimd * 0.9;
 	ROUGHNESS = mix(0.95, 0.12, pool * (1.0 - dark));
 	SPECULAR = mix(0.1, 0.55, pool);
 	NORMAL_MAP = vec3(0.5 + (a - 0.5) * 0.55 * pool, 0.5 + (b - 0.5) * 0.55 * pool, 1.0);
@@ -102,6 +119,7 @@ func build(id: String, m: ArenaMap, n: int) -> void:
 	floor_m.set_shader_parameter("deep", Color(str(k[3])))
 	floor_m.set_shader_parameter("light", Color(str(k[4])))
 	floor_m.set_shader_parameter("line", Color("#e9dcb8"))
+	floor_m.set_shader_parameter("zone", ArenaMap.ZONE * ArenaMap.TILE)
 	floor_m.set_shader_parameter("glow", k[5])
 	floor_m.set_shader_parameter("flow", k[6])
 	var pm := PlaneMesh.new()
@@ -350,11 +368,20 @@ static func samples(into: Node3D) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		into.add_child(mi)
 		mi.scale = Vector3.ONE * 0.05
+	var ring := MeshInstance3D.new()          # (the ring under your creature)
+	ring.mesh = TorusMesh.new()
+	var rm := StandardMaterial3D.new()
+	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rm.albedo_color = UI.GOLD
+	ring.material_override = rm
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	into.add_child(ring)
+	ring.scale = Vector3.ONE * 0.05
 
 
 ## One small piece of everything there is in an arena, for a few pictures where the camera looks but where
 ## the ground hides it: the graphics driver prepares it while you choose your team, not when the fight begins
-func warm(into: Node3D) -> void:
+func warm(into: Node) -> void:
 	var box := Node3D.new()
 	into.add_child(box)
 	var x := 0.0
@@ -398,6 +425,11 @@ func warm(into: Node3D) -> void:
 		x += 0.3
 	box.position = Vector3(0, -1.6, 0)
 	get_tree().create_timer(1.2).timeout.connect(box.queue_free)
+
+
+## 1 = the places where the teams begin are marked on the ground, 0 = the fight is on
+func set_prep(k: float) -> void:
+	floor_m.set_shader_parameter("prep", k)
 
 
 func set_light(r: float) -> void:

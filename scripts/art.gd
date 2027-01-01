@@ -409,12 +409,8 @@ static func draw_strength_icon(ci: CanvasItem, id: String, c: Vector2, r: float)
 			for j in 2:
 				var x := (j - 0.5) * k * 0.8
 				ci.draw_polyline(PackedVector2Array([c + Vector2(x - k * 0.35, -k * 0.65), c + Vector2(x + k * 0.3, 0), c + Vector2(x - k * 0.35, k * 0.65)]), col, w * 1.2, true)
-		"energy_shield":           # hexagon
-			var pts := PackedVector2Array()
-			for i in 7:
-				var a := TAU * i / 6.0 + PI / 6.0
-				pts.append(c + Vector2(cos(a), sin(a)) * k)
-			ci.draw_polyline(pts, col, w * 1.3, true)
+		"energy_shield":           # a round shield
+			ci.draw_arc(c, k, 0, TAU, 32, col, w * 1.3, true)
 			ci.draw_circle(c, k * 0.3, col)
 		"blink":                   # 4-point sparkle
 			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(0, -k), c + Vector2(k * 0.22, -k * 0.22), c + Vector2(k, 0), c + Vector2(k * 0.22, k * 0.22),

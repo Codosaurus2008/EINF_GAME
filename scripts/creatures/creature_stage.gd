@@ -1,6 +1,6 @@
 class_name CreatureStage
 extends SubViewportContainer
-## A small lit 3D stage that shows one creature on a hex pedestal: key, fill and rim light,
+## A small lit 3D stage that shows one creature on a round pedestal: key, fill and rim light,
 ## a soft sky for reflections on the metal, slow turntable, drag with the mouse to turn it.
 
 signal clicked
@@ -76,17 +76,17 @@ func _pedestal() -> void:
 	var iron := CreatureLook.metal(CreatureLook.kit("ferrum"))
 	var brass := CreatureLook.metal(CreatureLook.kit("pebble"), "metal2")
 	var base := MeshInstance3D.new()
-	base.mesh = CMesh.cyl(1.25, 1.35, 0.16, 6)
+	base.mesh = CMesh.cyl(1.25, 1.35, 0.16, 48)
 	base.material_override = iron
 	base.position = Vector3(0, -0.08, 0)
 	vp.add_child(base)
 	var rim := MeshInstance3D.new()
-	rim.mesh = CMesh.cyl(1.36, 1.36, 0.04, 6)
+	rim.mesh = CMesh.cyl(1.36, 1.36, 0.04, 48)
 	rim.material_override = brass
 	rim.position = Vector3(0, -0.13, 0)
 	vp.add_child(rim)
 	var ring := MeshInstance3D.new()
-	ring.mesh = CMesh.ring(1.05, 1.1, 6)
+	ring.mesh = CMesh.ring(1.05, 1.1, 48)
 	ring.material_override = CreatureLook.glow(Color("#58d8ff"), 1.2, 0.3)
 	ring.position = Vector3(0, 0.005, 0)
 	ring.rotation.y = PI / 6.0

@@ -7,7 +7,7 @@ extends Control
 
 signal over                          # the combat is decided and its end has been shown
 
-const AT := Vector3(0, -0.35, -78)   # the arena lies behind the board, on the same ground
+const AT := Vector3.ZERO             # the middle of the arena
 const PITCH := 57.0
 const FAR := 19.0
 const VEIL := "shader_type spatial;
@@ -56,6 +56,8 @@ var gone := {}
 var marker: MeshInstance3D
 var halo := {}                       # fighter -> ring of a hypercharge
 var end_t := 0.0
+var fly_from := Transform3D.IDENTITY # where the camera was while you chose your team
+var fly := 0.0                       # 0 = there, 1 = over your creature
 var ready_t := 2.2                   # "Ready ..." - so long you can look around
 var told_over := false
 var aiming := false                  # the strength is being aimed
@@ -81,7 +83,7 @@ func _ready() -> void:
 	mouse_default_cursor_shape = Control.CURSOR_CROSS
 	marker = _gold_ring(1.0)
 	Prefs.setup()
-	_snap_cam()
+	fly_from = cam.transform
 
 
 func begin(lead: int) -> void:
@@ -90,7 +92,7 @@ func begin(lead: int) -> void:
 		if f.veil != "":
 			_veil(f)
 	steer(lead)
-	cam_at = sim.fighters[me].pos if me >= 0 else Vector2.ZERO
+	cam_at = _inside(sim.fighters[me].pos) if me >= 0 else Vector2.ZERO
 	_snap_cam()
 
 
@@ -150,12 +152,21 @@ func _snap_cam() -> void:
 	if cam == null:
 		return
 	var a := deg_to_rad(PITCH)
-	var look := w3(cam_at, 0.4) + Vector3(0, 0, 0.9)
+	var look := w3(cam_at, 0.4) + Vector3(0, 0, -1.7)      # (you see more of what is above you: they come from there)
 	cam.position = look + Vector3(0, sin(a), cos(a)) * FAR
 	cam.look_at(look, Vector3.UP)
+	if fly < 1.0:
+		cam.transform = fly_from.interpolate_with(cam.transform, smoothstep(0.0, 1.0, fly))
 	# (rain and snow fall where you look)
 	if bs != null and bs.weather_fx != null and is_instance_valid(bs.weather_fx):
 		bs.weather_fx.global_position = Vector3(look.x, bs.weather_fx.global_position.y, look.z)
+
+
+## (the picture does not show much beyond the edge)
+func _inside(p: Vector2) -> Vector2:
+	var hx := ArenaMap.W * ArenaMap.TILE * 0.5
+	var hz := ArenaMap.H * ArenaMap.TILE * 0.5
+	return Vector2(clampf(p.x, -hx + 9.5, hx - 9.5), clampf(p.y, -hz + 7.2, hz - 3.6))
 
 
 func _follow(delta: float) -> void:
@@ -165,10 +176,9 @@ func _follow(delta: float) -> void:
 		want = f.pos
 		if f.alive and not robot:
 			want += (mouse_at() - f.pos).limit_length(9.0) * 0.16
-	var hx := ArenaMap.W * ArenaMap.TILE * 0.5
-	var hz := ArenaMap.H * ArenaMap.TILE * 0.5
-	want = Vector2(clampf(want.x, -hx + 9.5, hx - 9.5), clampf(want.y, -hz + 5.0, hz - 5.5))
-	cam_at = cam_at.lerp(want, 1.0 - exp(-delta * 5.0))
+	cam_at = cam_at.lerp(_inside(want), 1.0 - exp(-delta * 5.0))
+	fly = minf(1.0, fly + delta / 1.5)
+	stage.set_prep(1.0 - fly)
 	_snap_cam()
 	if shake > 0.0:
 		shake = maxf(0.0, shake - delta * 2.2)
@@ -331,7 +341,14 @@ func _vol(p: Vector2) -> float:
 	return clampf(1.15 - p.distance_to(cam_at) / 20.0, 0.25, 1.0)
 
 
+## (kinds of things that have happened in this game already: the first time may be slow)
+static var met := {}
+
 func _event(e: Dictionary) -> void:
+	var kind := str(e["type"]) + str(e.get("el", ""))
+	if not met.has(kind):
+		met[kind] = true
+		Prof.note("first " + kind)
 	var f: ArenaSim.Fighter = sim.fighters[int(e["idx"])] if e.has("idx") else null
 	match str(e["type"]):
 		"attack":
@@ -378,7 +395,7 @@ func _event(e: Dictionary) -> void:
 			Snd.ui("clank", 0.6 * _vol(ArenaMap.middle(e["cell"])))
 		"power":
 			actors.act(f.u, "special")
-			if _seen(f):
+			if f.idx == me:          # (only yours is named: nine names over each other can't be read)
 				_float(f, str(ArenaSim.POWER[str(e["el"])]["name"]), BattleFX.col(str(e["el"])).lerp(Color.WHITE, 0.3), 15, 1.1)
 			bfx.flash(str(e["el"]), w3(f.pos, 0.8), 1.6)
 			var snd: Array = {"pebble": ["clank", 0.6], "glacia": ["icecrack", 0.8], "mycelia": ["hiss", 0.6], "aquora": ["splash", 0.9], "verdis": ["jump", 0.8],
@@ -404,7 +421,7 @@ func _event(e: Dictionary) -> void:
 			bfx.ray("solara", w3(e["from"], 0.8), w3(e["to"], 0.8), 0.42)
 			shake = maxf(shake, 0.2)
 		"hyper":
-			_float(f, "HYPERCHARGE", HYPER_COL, 18, 1.5)
+			_float(f, "HYPERCHARGE", HYPER_COL, 18 if f.idx == me else 14, 1.5)
 			bfx.ring(w3(f.pos, 0.12), 3.2, HYPER_COL)
 			bfx.flash("ferrum", w3(f.pos, 0.9), 3.0)
 			_halo(f)
@@ -429,7 +446,8 @@ func _event(e: Dictionary) -> void:
 			_number(f, float(e["amount"]), bool(e["crit"]), bool(e["veiled"]))
 		"heal":
 			bfx.heal(w3(f.pos, 0.15))
-			_float(f, "+%d" % int(float(e["amount"])), UI.GREEN, 13, 0.8)
+			if f.team == 0 and _seen(f):
+				_float(f, "+%d" % int(float(e["amount"])), UI.GREEN, 13, 0.8, true)
 			Snd.ui("heal", 0.3 * _vol(f.pos))
 		"text":
 			if _seen(f) and (f.idx == me or not e.has("own")):
@@ -451,8 +469,13 @@ func _event(e: Dictionary) -> void:
 				shake = 0.6
 
 
-func _float(f: ArenaSim.Fighter, text: String, c: Color, size: int, life: float) -> void:
-	floats.append({"idx": f.idx, "pos": f.pos, "text": text, "col": c, "size": size, "life": life, "max": life, "off": Vector2(randf_range(-12, 12), 0)})
+func _float(f: ArenaSim.Fighter, text: String, c: Color, size: int, life: float, number := false) -> void:
+	# (words stand over each other, a new one pushes the others up; numbers fly off to the side)
+	if not number:
+		for q: Dictionary in floats:
+			if int(q["idx"]) == f.idx and not q.has("sum"):
+				q["off"] = (q["off"] as Vector2) - Vector2(0, size + 6.0)
+	floats.append({"idx": f.idx, "pos": f.pos, "text": text, "col": c, "size": size, "life": life, "max": life, "off": Vector2(randf_range(40, 54) * (1.0 if randf() < 0.5 else -1.0), 18) if number else Vector2(0, -28 if f.idx == me else -10)})
 	if floats.size() > 60:
 		floats.pop_front()
 
@@ -469,7 +492,7 @@ func _number(f: ArenaSim.Fighter, amount: float, crit: bool, veiled: bool) -> vo
 				q["size"] = 21
 				q["col"] = UI.GOLD
 			return
-	_float(f, "%d" % maxi(1, int(round(amount))), UI.GOLD if crit else Color("#9a8ab0") if veiled else Color.WHITE if f.team == 1 else Color("#ffb0a0"), 21 if crit else 13 if veiled else 16, 0.75)
+	_float(f, "%d" % maxi(1, int(round(amount))), UI.GOLD if crit else Color("#9a8ab0") if veiled else Color.WHITE if f.team == 1 else Color("#ffb0a0"), 21 if crit else 13 if veiled else 16, 0.75, true)
 	floats[floats.size() - 1]["sum"] = amount
 
 
@@ -772,7 +795,7 @@ func _edges() -> void:
 func _top(font: Font) -> void:
 	var a := sim.alive(0)
 	var b := sim.alive(1)
-	var mid := size.x * 0.5
+	var mid := 222.0                      # (in the corner: above the middle the enemies come into the picture)
 	draw_rect(Rect2(mid - 210, 8, 420, 42), Color(0.06, 0.055, 0.05, 0.80))
 	draw_rect(Rect2(mid - 210, 48, 420, 2), Color(UI.GOLD, 0.7))
 	var i0 := 0
@@ -794,7 +817,7 @@ func _top(font: Font) -> void:
 	var late := sim.time >= sim.night_at
 	_write(UI.head_font(), Vector2(mid - 40, 36), "dark" if late else "%d" % left, 80, 19, Color("#c79aff") if late else UI.TEXT if left > 10 else UI.ORANGE)
 	if late and sim.winner == -1:
-		_write(font, Vector2(mid - 300, 72), "The light is going out - stay in the middle", 600, 15, Color("#d8b8ff"))
+		_write(font, Vector2(mid - 210, 72), "The light is going out - stay in the middle", 420, 15, Color("#d8b8ff"))
 	elif sim.winner == -1:
 		var els: Array = []
 		for f in sim.fighters:
@@ -802,7 +825,7 @@ func _top(font: Font) -> void:
 				els.append(f.veil)
 		if not els.is_empty() and b > 0 and a > 0:
 			var names: Array = els.map(func(e: String) -> String: return str(Game.planet(Game.planet_index(e))["name"]))
-			_write(font, Vector2(mid - 300, 70), "Only %s tears their veil" % " or ".join(names), 600, 15, BattleFX.col(str(els[0])).lerp(Color.WHITE, 0.45))
+			_write(font, Vector2(mid - 210, 70), "Only %s tears their veil" % " or ".join(names), 420, 15, BattleFX.col(str(els[0])).lerp(Color.WHITE, 0.45))
 
 
 ## Below: the strength, the hypercharge, the keys
@@ -811,7 +834,7 @@ func _hud(font: Font) -> void:
 	if not f.alive:
 		return
 	var y := size.y - 62.0
-	var x := size.x * 0.5
+	var x := size.x - 142.0
 	var el := f.power_el()
 	_dial(Vector2(x - 62, y), 40.0, f.power, BattleFX.col(el), str(Game.planet(Game.planet_index(el))["strength"]), font, Prefs.name_of("power"), str(ArenaSim.POWER[el]["name"]))
 	if f.hybrid():
@@ -825,7 +848,7 @@ func _hud(font: Font) -> void:
 		Art.draw_strength_icon(self, str(Game.planet(Game.planet_index(nx))["strength"]), Vector2(x - 122, y + 18), 11.0)
 		_write(font, Vector2(x - 152, y + 42), "next", 60, 11, UI.SOFT)
 	if hint != "":
-		_write(font, Vector2(0, size.y - 146.0), hint, size.x, 17, UI.TEXT)
+		_write(font, Vector2(0, size.y - 40.0), hint, size.x, 17, UI.TEXT)
 
 
 func _dial(c: Vector2, r: float, k: float, col: Color, icon: String, font: Font, key: String, what: String) -> void:

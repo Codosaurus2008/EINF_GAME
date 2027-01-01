@@ -84,8 +84,7 @@ static func draw(ci: CanvasItem, u: Dictionary, c: Vector2, r: float, facing: fl
 	var anchor := c + Vector2(0, r * 0.95)
 	var rect := Rect2(anchor - Vector2(d * 0.5, d * float(e["foot"])), Vector2(d, d))
 	if facing < 0.0:
-		rect.position.x += d
-		rect.size.x = -d
+		rect.size.x = -d          # (mirrored in its place: Godot keeps the corner)
 	_light(ci, u, c, r)
 	ci.draw_texture_rect(vp.get_texture(), rect, false)
 	return true

@@ -52,7 +52,7 @@ const SUN := 8
 const ENEMY_NAME := "Umbra"
 
 # Base stats of every element (a hybrid gets the average of its elements)
-# range and speed are in hexes, cd = seconds between attacks
+# cd = seconds between attacks; how far it reaches and how it moves: ArenaSim.ATTACK, ArenaSim.sheet
 const SPECIES_STATS := {
 	"pebble":  {"hp": 100.0, "atk": 10.0, "range": 1.2, "speed": 2.0, "cd": 1.0},
 	"glacia":  {"hp": 95.0,  "atk": 7.0,  "range": 1.2, "speed": 1.6, "cd": 1.1},
@@ -108,8 +108,9 @@ const HYBRID_CHANCE_MAX := 0.95
 const SELL_ENERGY := 1                    # selling a creature gives this much hybreeding energy
 
 # ---------------------------------------------------------------- BATTLE (several combats per planet)
+# the places where the creatures of both teams begin (ArenaSim.place): 8 beside each other, 4 rows each
 const BOARD_COLS := 8
-const BOARD_ROWS := 8           # you use the bottom 4 rows, the Umbra the top 4
+const BOARD_ROWS := 8           # rows 4 .. 7 are yours (below), 0 .. 3 those of the Umbra (above)
 const START_COINS := 2
 # ---- the planet economy (Emil, Nov 25 2026): occupied planets give animal samples, samples
 # become one-element fighting creatures, shards level them, mines on freed planets make shards
@@ -138,7 +139,7 @@ const FREE_REWARD := 15             # shards for freeing planet n: 15 x 2^n
 ## steered team with the right creatures frees the planet in about seven of ten tries). Whoever has not bred that far has next to no chance.
 const UMBRA_ELS := [1, 1, 2, 2, 3, 3, 4, 4, 4]
 const UMBRA_COUNT := [2, 3, 4, 5]   # of them in combat 1, 2, 3, 4
-var umbra_boost: Array = [0.6, 0.80, 0.42, 1.35, 0.82, 0.63, 0.42, 0.37, 0.46]
+var umbra_boost: Array = [0.6, 0.80, 0.42, 1.35, 0.82, 0.63, 0.42, 0.37, 0.44]
 const UMBRA_WAVE := [0.90, 0.96, 1.0, 1.04]
 const LEVEL_PRICE_BASE := 6         # shards to level a creature: 6, 12, 24 ... (doubles per level)
 const FEEDS_PER_LEVEL := 4          # a level takes this many feedings (each costs a part of the price)

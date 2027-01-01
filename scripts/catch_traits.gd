@@ -10,7 +10,7 @@ extends RefCounted
 
 const MAX_PER_CREATURE := 3
 
-## name, what it does (shown to the player), the effect: hp / atk (+x), range (+hexes), or a battle
+## name, what it does (shown to the player), the effect: hp / atk (+x), range (+x), or a battle
 ## effect for BattleSim (fx: haste = faster attacks, dodge, armor)
 const TRAITS := {
 	"storm": {"name": "Storm-born", "desc": "+15% attack speed", "fx": {"haste": 0.15}, "color": Color("#a7a0dd")},

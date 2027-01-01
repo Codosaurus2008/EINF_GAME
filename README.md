@@ -21,8 +21,8 @@ After an update, restart Godot once so that it reads the new files. The first st
 a board of lamps for a moment: your graphics driver prepares the new surfaces, once (*Space*: later).
 
 ## How it goes
-1. **Free a planet** - take creatures from the shop, put them on the board, click the one you want to be.
-   Then you fight yourself, in an arena with rocks, crates and tall grass: you steer one creature, all the
+1. **Free a planet** - take creatures from the shop, put them on your side of the arena, click the one you want to be.
+   Then you fight yourself, from the bottom up, between rocks, crates and tall grass: you steer one creature, all the
    others, yours and the Umbra's, think for themselves. Win 4 combats before you lose 3.
    (On Pebble there is a *Training ground* where nothing can be lost.)
 2. **Land on it** - in the cockpit of your capsule. Open the door and step out.
@@ -149,7 +149,8 @@ F12 screenshot.
 | `scripts/game.gd` | all rules and numbers, planets, saving |
 | `scripts/main.gd` | changes between the screens, help texts |
 | `scripts/map_screen.gd`, `cosmos.gd` | galaxy map, painted planets and sky |
-| `scripts/battle_*.gd` | the battle: rules (`sim`), board, figures, effects, screen |
+| `scripts/arena/` | the fight: layouts (`arena_map`), rules (`arena_sim`), bots (`arena_brain`), how it looks (`arena_stage`) and how you steer it (`arena_view`) |
+| `scripts/battle_*.gd` | everything around the fight: shop and team page (`screen`), figures, effects, weather |
 | `scripts/breed_screen.gd`, `genmod_lab.gd` | hybreeding, fusion lab |
 | `scripts/orders.gd`, `orders_board.gd` | orders, ration card, wanted animals, programme |
 | `scripts/online/radio.gd`, `friends_screen.gd` | friends: what goes to the server and comes back, the page for it |
