@@ -175,6 +175,19 @@ func act(u: Dictionary, what: String) -> void:
 	model.play(what)
 
 
+## (Jan 2) The same for the arena, where they shoot while they run: a short kick, nothing that moves the body
+## away from where the creature really is. (The leaps and charges of the old board took it up to a metre and a
+## half aside, and the shot left where it had stood)
+func kick(u: Dictionary, k: float, light := 0.0) -> void:
+	var a: Variant = actors.get(key_of(u))
+	if a == null or bool((a as Dictionary)["dying"]):
+		return
+	var cm := (a as Dictionary)["model"] as ChimeraModel
+	if cm != null:
+		cm.kick = maxf(cm.kick, k)
+		cm.flash = maxf(cm.flash, light)
+
+
 ## Defeated: falls, then sinks into the ground and disappears (the screen keeps calling place())
 func defeat(u: Dictionary) -> void:
 	var a: Variant = actors.get(key_of(u))

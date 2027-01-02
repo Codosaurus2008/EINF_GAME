@@ -1,8 +1,10 @@
 class_name ArenaView
 extends Control
-## The battle you fight yourself, as you see and steer it. Your creature runs with W A S D (or your own
-## keys) and aims with the mouse: left button = attack, right button or Space held = aim its strength,
-## let go = use it, E = hypercharge, Q = steer another one, F = call the others. The picture follows it.
+## The battle you fight yourself, as you see and steer it. You run with W A S D or the arrows and hold Space
+## or the left mouse button to attack: your creature aims by itself (ArenaAim). E or the right button sets
+## its strength free, or its hypercharge once that is full. Q = steer another one, F = call the others.
+## Who prefers to aim with the mouse can choose that in the Esc menu (Prefs.by_hand): then E or the right
+## button held = aim the strength, let go = use it. The picture follows your creature.
 ## The rules are in ArenaSim; this page only tells it which keys are pressed and shows what happens.
 
 signal over                          # the combat is decided and its end has been shown
@@ -60,11 +62,17 @@ var fly_from := Transform3D.IDENTITY # where the camera was while you chose your
 var fly := 0.0                       # 0 = there, 1 = over your creature
 var ready_t := 2.2                   # "Ready ..." - so long you can look around
 var told_over := false
-var aiming := false                  # the strength is being aimed
+var eye := ArenaAim.new()            # whom your creature aims at
+var ahead := Vector2.ZERO            # how far the picture looks ahead of it
+var mouse_was := Vector2.ZERO
+var mouse_t := 0.0                   # s the mouse still counts (it has just been moved)
+var tap_t := 0.0                     # an attack was pressed just now and has not happened yet
+var tap_mouse := false
+var aiming := false                  # the strength is being aimed (by hand)
 var fire_held := false
 var call_t := 0.0
 var q_was := false
-var e_was := false
+var p_was := false
 var f_was := false
 var shake := 0.0
 var t := 0.0
@@ -80,9 +88,11 @@ var robot := false                   # (a test: everybody thinks for himself, al
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	mouse_default_cursor_shape = Control.CURSOR_CROSS
 	marker = _gold_ring(1.0)
 	Prefs.setup()
+	mouse_default_cursor_shape = Control.CURSOR_CROSS if Prefs.by_hand else Control.CURSOR_ARROW
+	eye.sim = sim
+	mouse_was = get_local_mouse_position()
 	fly_from = cam.transform
 
 
@@ -101,6 +111,8 @@ func steer(idx: int) -> void:
 	if me >= 0:
 		sim.fighters[me].brain = _mind(sim.fighters[me])
 	me = idx
+	eye.target = -1
+	sim.wanted = null
 	if me < 0:
 		return
 	if not robot:
@@ -170,13 +182,16 @@ func _inside(p: Vector2) -> Vector2:
 
 
 func _follow(delta: float) -> void:
-	var want := cam_at
 	if me >= 0:
+		# (Jan 2: not towards the mouse any more. That moved the ground under the pointer, and the pointer
+		# the ground again. It looks a little to where you run and to whom you fight)
 		var f := sim.fighters[me]
-		want = f.pos
-		if f.alive and not robot:
-			want += (mouse_at() - f.pos).limit_length(9.0) * 0.16
-	cam_at = cam_at.lerp(_inside(want), 1.0 - exp(-delta * 5.0))
+		var far := f.vel.limit_length(4.0) * 0.30
+		var o := eye.who()
+		if o != null and not robot:
+			far += (o.pos - f.pos).limit_length(9.0) * 0.20
+		ahead = ahead.lerp(far, 1.0 - exp(-delta * 2.2))
+		cam_at = cam_at.lerp(_inside(f.pos + ahead), 1.0 - exp(-delta * 8.0))
 	fly = minf(1.0, fly + delta / 1.5)
 	stage.set_prep(1.0 - fly)
 	_snap_cam()
@@ -203,7 +218,7 @@ func _process(delta: float) -> void:
 		if ready_t <= 0.0:
 			Snd.ui("round_go", 0.8)
 	elif sim.winner == -1:
-		_keys()
+		_keys(delta)
 		if me >= 0 and not robot:
 			_teach(sim.fighters[me], delta)
 		var left := minf(delta, 0.1)
@@ -229,7 +244,7 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
-func _keys() -> void:
+func _keys(delta: float) -> void:
 	if me < 0 or not sim.fighters[me].alive:
 		var n := _next_one()
 		if n >= 0 and n != me:
@@ -261,58 +276,143 @@ func _keys() -> void:
 	if f.go == Vector2.ZERO:
 		f.go = Vector2(float(Input.is_physical_key_pressed(KEY_RIGHT)) - float(Input.is_physical_key_pressed(KEY_LEFT)),
 			float(Input.is_physical_key_pressed(KEY_DOWN)) - float(Input.is_physical_key_pressed(KEY_UP))).limit_length(1.0)
-	f.aim = mouse_at() - f.pos
-	f.fire = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var mouse := get_local_mouse_position()
+	mouse_t = maxf(0.0, mouse_t - delta)
+	if mouse.distance_to(mouse_was) > 3.0:
+		mouse_was = mouse
+		mouse_t = 1.2
+	var shape := Control.CURSOR_CROSS if Prefs.by_hand else Control.CURSOR_ARROW
+	if mouse_default_cursor_shape != shape:
+		mouse_default_cursor_shape = shape
+	var left := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var special := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Prefs.held("power")
+	if left and not fire_held and mouse.distance_to(_power_at()) < 62.0:
+		special = true                   # (clicked on the round thing below itself)
+		left = false
+	var press := left or Prefs.held("attack")
+	if Prefs.by_hand:
+		_by_hand(f, press, special)
+	else:
+		_by_itself(f, press, left, special, delta)
+	fire_held = press
+	p_was = special
+
+
+## It aims for you: whom it can hit best. Held: it attacks whenever that hits somebody. Pressed with nobody
+## near: once to where it looks (or where you clicked)
+func _by_itself(f: ArenaSim.Fighter, press: bool, left: bool, special: bool, delta: float) -> void:
+	eye.look(f, mouse_at() if mouse_t > 0.0 else Vector2.INF)
+	var o := eye.who()
+	sim.wanted = o if eye.ok else null
+	f.aim = eye.attack(f) if o != null else Vector2.ZERO
+	tap_t = maxf(0.0, tap_t - delta)
+	if press and not fire_held:
+		tap_t = 0.35
+		tap_mouse = left
+		if f.ammo < 1.0:
+			Snd.ui("click", 0.4, 0.7)
+	f.fire = (press or tap_t > 0.0) and o != null and (eye.ok or eye.crate)
+	if o == null and tap_t > 0.0:
+		f.aim = mouse_at() - f.pos if tap_mouse else f.face * f.far
+		f.fire = true
+	elif o != null and not f.fire and press and not fire_held:
+		_say("Closer" if f.pos.distance_to(o.pos) > ArenaAim.reach(f, o) else "Something is in the way", UI.SOFT)
+	if f.fire and f.ammo >= 1.0 and f.wait <= 0.0:
+		tap_t = 0.0
+	# the strengths of a hypercharge look for somebody too
+	if not f.queue.is_empty():
+		var q := eye.strength(f, str(f.queue[0][0]))
+		if q != Vector2.ZERO and float(f.queue[0][1]) < 0.06:
+			f.aim = q
+	if special and not p_was:
+		_special(f, true)
+
+
+## One button for both: the hypercharge when it is full (it sets every strength free), else the strength
+func _special(f: ArenaSim.Fighter, find: bool) -> void:
+	if f.hyper >= 1.0 and f.hybrid():
+		if find and eye._for(f, f.far + 3.0) == null:
+			_say("Nobody is near", UI.SOFT)
+			return
+		f.use_hyper = true
+		_learn("hyper")
+	elif f.power >= 1.0 and f.queue.is_empty():
+		if find:
+			var q := eye.strength(f, f.power_el())
+			if q == Vector2.ZERO:
+				_say("Nobody is near", UI.SOFT)
+				return
+			f.aim = q
+		f.use_power = true
+		_learn("power")
+	else:
+		Snd.ui("click", 0.4, 0.7)
+
+
+## The mouse aims. Pointing at somebody is enough: it aims where that one will be
+func _by_hand(f: ArenaSim.Fighter, press: bool, special: bool) -> void:
+	var m := mouse_at()
+	eye.target = -1
+	eye.ok = false
+	var best := 1.2
+	for o in sim.fighters:
+		if o.alive and o.team != f.team and _seen(o) and o.pos.distance_to(m) < best:
+			best = o.pos.distance_to(m)
+			eye.target = o.idx
+	var o2 := eye.who()
+	sim.wanted = o2
+	eye.ok = o2 != null and f.pos.distance_to(o2.pos) <= ArenaAim.reach(f, o2) and eye._free(f, o2.pos)
+	f.aim = m - f.pos if o2 == null or aiming else eye.attack(f)
+	f.fire = press and not aiming
 	if f.fire and f.ammo < 1.0 and not fire_held:
 		Snd.ui("click", 0.4, 0.7)
-	fire_held = f.fire
-	var p := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Prefs.held("power")
-	if p:
-		aiming = aiming or f.power >= 1.0
-	elif aiming:
+	if f.hyper >= 1.0 and f.hybrid():
 		aiming = false
-		f.use_power = f.power >= 1.0
-		learned["power"] = true
-	var e := Prefs.held("hyper")
-	if e and not e_was:
-		if f.hyper >= 1.0 and f.hybrid():
-			f.use_hyper = true
-			learned["hyper"] = true
-		elif not f.hybrid():
-			_say("Only hybrids have a hypercharge", UI.SOFT)
-	e_was = e
+		if special and not p_was:
+			_special(f, false)
+	elif special and (aiming or not p_was):
+		aiming = aiming or f.power >= 1.0
+	elif aiming and not special:
+		aiming = false
+		_special(f, false)
+
+
+func _learn(what: String) -> void:
+	if not bool(Prefs.learned.get(what, false)):
+		Prefs.learned[what] = true
+		Prefs.save()
 
 
 ## The first fights: one thing at a time is said, until you have done it
-static var learned := {}
 var ran := 0.0
 var shots_n := 0
 
 func _teach(f: ArenaSim.Fighter, delta: float) -> void:
 	hint = ""
-	if not practice and Game.conquered > 0:
-		return
+	var done := Prefs.learned
 	ran += f.vel.length() * delta
 	if ran > 5.0:
-		learned["run"] = true
+		_learn("run")
 	if shots_n >= 3:
-		learned["shoot"] = true
-	if f.power >= 1.0 and not learned.has("power"):
-		hint = "Your strength is ready. Hold the right mouse button (or %s) to aim it, let go to use it" % Prefs.name_of("power")
-	elif f.hyper >= 1.0 and f.hybrid() and not learned.has("hyper"):
-		hint = "Hypercharge is ready: press %s" % Prefs.name_of("hyper")
-	elif f.hp < f.max_hp * 0.45 and f.calm < 2.5 and not learned.has("rest"):
-		hint = "Hurt? Get behind a rock. Wounds close when nobody hits you for three seconds"
-		if f.hp < f.max_hp * 0.2:
-			learned["rest"] = true
-	elif not learned.has("run"):
-		hint = "Run with %s %s %s %s" % [Prefs.name_of("forward"), Prefs.name_of("left"), Prefs.name_of("back"), Prefs.name_of("right")]
-	elif not learned.has("shoot"):
-		hint = "Aim with the mouse, attack with the left button. Three attacks, then they fill up again"
-	elif not learned.has("grass") and sim.time > 6.0:
-		hint = "Nobody sees you in tall grass, until you attack"
+		_learn("attack")
+	if f.hyper >= 1.0 and f.hybrid() and not done.has("hyper"):
+		hint = "%s|Hypercharge! All its strengths at once" % Prefs.name_of("power")
+	elif f.power >= 1.0 and not done.has("power"):
+		hint = "%s|Its strength is ready: %s%s" % [Prefs.name_of("power"), ArenaSim.POWER[f.power_el()]["name"], ". Hold to aim, let go to use it" if Prefs.by_hand else ""]
+	elif not done.has("run"):
+		hint = "%s %s %s %s|Run" % [Prefs.name_of("forward"), Prefs.name_of("left"), Prefs.name_of("back"), Prefs.name_of("right")]
+	elif not done.has("attack"):
+		hint = "%s|%s" % [Prefs.name_of("attack"), "Attack what the mouse points at" if Prefs.by_hand else "Hold it to attack. Your creature aims by itself"]
+	elif f.hp < f.max_hp * 0.45 and f.calm < 2.5 and not done.has("rest"):
+		hint = "|Hurt? Get behind a rock. Wounds close when nobody hits you for three seconds"
+		rest_t += delta
+		if rest_t > 6.0:
+			_learn("rest")
+	elif done.has("attack") and not done.has("grass") and sim.time > 6.0:
+		hint = "|Nobody sees you in tall grass, until you attack"
 		if sim.map.bushy(f.pos) or sim.time > 16.0:
-			learned["grass"] = true
+			_learn("grass")
+var rest_t := 0.0
 
 
 func _say(text: String, c: Color) -> void:
@@ -352,7 +452,7 @@ func _event(e: Dictionary) -> void:
 	var f: ArenaSim.Fighter = sim.fighters[int(e["idx"])] if e.has("idx") else null
 	match str(e["type"]):
 		"attack":
-			actors.act(f.u, "attack")
+			actors.kick(f.u, 1.0)
 			if f.idx == me:
 				shots_n += 1
 		"shot":
@@ -394,7 +494,7 @@ func _event(e: Dictionary) -> void:
 			bfx.impact("pebble", w3(ArenaMap.middle(e["cell"]), 0.3), false)
 			Snd.ui("clank", 0.6 * _vol(ArenaMap.middle(e["cell"])))
 		"power":
-			actors.act(f.u, "special")
+			actors.kick(f.u, 1.7, 0.35)
 			if f.idx == me:          # (only yours is named: nine names over each other can't be read)
 				_float(f, str(ArenaSim.POWER[str(e["el"])]["name"]), BattleFX.col(str(e["el"])).lerp(Color.WHITE, 0.3), 15, 1.1)
 			bfx.flash(str(e["el"]), w3(f.pos, 0.8), 1.6)
@@ -434,7 +534,7 @@ func _event(e: Dictionary) -> void:
 			Snd.ui("orb_crack", 0.5 * _vol(f.pos))
 		"dmg":
 			if not bool(e["soft"]):
-				actors.act(f.u, "hurt")
+				actors.kick(f.u, 0.35, 0.5)
 				bfx.impact(sim.fighters[int(e["src"])].kind if int(e["src"]) >= 0 and sim.fighters[int(e["src"])].kind != "sun" else "pebble", w3(f.pos, 0.8), false)
 				Snd.ui("hit", 0.40 * _vol(f.pos), randf_range(0.9, 1.12))
 				if int(e["src"]) == me and f.team == 1:
@@ -696,6 +796,11 @@ func _bar(f: ArenaSim.Fighter, font: Font) -> void:
 			draw_rect(Rect2(ax, y + 11, aw, 4), Color(0.05, 0.04, 0.04, 0.85))
 			draw_rect(Rect2(ax, y + 11, aw * clampf(f.ammo - i, 0.0, 1.0), 4), Color("#ffb03a") if f.ammo >= i + 1 else Color("#8a6a3a"))
 		_write(font, Vector2(x - 40, y - 17), str(f.u["name"]), w + 80, 13, Color("#f3ead6"))
+	# the one your creature aims at
+	if f.idx == eye.target and me >= 0 and not robot:
+		var c := Vector2(top.x, y - 17.0 - (2.0 * sin(t * 7.0) if eye.ok else 0.0))
+		draw_colored_polygon(PackedVector2Array([c + Vector2(0, 4), c + Vector2(-11, -11), c + Vector2(11, -11)]), Color(0.03, 0.03, 0.03, 0.8))
+		draw_colored_polygon(PackedVector2Array([c, c + Vector2(-7.5, -9), c + Vector2(7.5, -9)]), UI.GOLD if eye.ok else Color(0.80, 0.80, 0.77))
 	# what has been done to it
 	var sx := x + w + 8.0
 	if f.stun_t > 0.0:
@@ -713,7 +818,12 @@ func _draw_aim() -> void:
 	if me < 0 or not sim.fighters[me].alive or robot or sim.winner != -1:
 		return
 	var f := sim.fighters[me]
-	var m := mouse_at() - f.pos
+	var o := eye.who()
+	if o != null and not aiming:
+		_target(f, o)
+	if not Prefs.by_hand and not eye.ok:
+		return
+	var m := f.aim
 	if m.length() < 0.1:
 		return
 	var dir := m.normalized()
@@ -735,7 +845,7 @@ func _draw_aim() -> void:
 				_ground_beam(f.pos, dir, far, 0.55, c)
 		return
 	var a: Dictionary = ArenaSim.ATTACK[f.kind]
-	var k := 0.65 if f.fire else 0.42
+	var k := 0.42 if Prefs.by_hand else 0.26
 	var c2 := Color(BattleFX.col(f.kind), k) if f.ammo >= 1.0 else Color(0.8, 0.3, 0.2, k * 0.6)
 	if a.has("lob"):
 		_ground_circle(f.pos + dir * clampf(m.length(), 1.2, f.far), float(a["area"]), c2)
@@ -746,6 +856,26 @@ func _draw_aim() -> void:
 		_ground_poly(pts, c2)
 	else:
 		_ground_beam(f.pos, dir, f.far, maxf(0.16, float(a["r"])), c2)
+
+
+## Around the one it aims at: four bright arcs when it can be hit, grey ones when you have to come closer
+## or something is in the way (and then how far your creature reaches)
+func _target(f: ArenaSim.Fighter, o: ArenaSim.Fighter) -> void:
+	var c := UI.GOLD if eye.ok else Color(0.85, 0.85, 0.82)
+	var r := o.r + (0.25 if o.veil != "" and o.torn <= 0.0 else 0.0) + (0.42 + 0.05 * sin(t * 7.0) if eye.ok else 0.55)
+	var turn := t * (1.1 if eye.ok else 0.0) + 0.4
+	for i in 4:
+		var l := PackedVector2Array()
+		for q in 9:
+			l.append(on_screen(w3(o.pos + Vector2.from_angle(turn + i * TAU / 4.0 + q / 8.0 * 1.0) * r, 0.06)))
+		draw_polyline(l, Color(0.03, 0.03, 0.03, 0.65), 6.5, true)
+		draw_polyline(l, Color(c, 0.95 if eye.ok else 0.6), 3.5, true)
+	if not eye.ok and not Prefs.by_hand and f.pos.distance_to(o.pos) > ArenaAim.reach(f, o):
+		var l2 := PackedVector2Array()
+		var to := (o.pos - f.pos).angle()
+		for q in 17:
+			l2.append(on_screen(w3(f.pos + Vector2.from_angle(to + (q / 16.0 - 0.5) * 1.1) * f.far, 0.05)))
+		draw_polyline(l2, Color(0.95, 0.92, 0.82, 0.40), 2.5, true)
 
 
 func _ground_poly(pts: Array, c: Color) -> void:
@@ -828,42 +958,80 @@ func _top(font: Font) -> void:
 			_write(font, Vector2(mid - 210, 70), "Only %s tears their veil" % " or ".join(names), 420, 15, BattleFX.col(str(els[0])).lerp(Color.WHITE, 0.45))
 
 
-## Below: the strength, the hypercharge, the keys
+## Below right, the only two things you press: the attack and the strength. The gold ring around the
+## strength is the hypercharge; when it is full, the same key sets that free
+func _power_at() -> Vector2:
+	return size + Vector2(-74.0, -74.0)
+
+
 func _hud(font: Font) -> void:
 	var f := sim.fighters[me]
 	if not f.alive:
 		return
-	var y := size.y - 62.0
-	var x := size.x - 142.0
+	var at := _power_at()
 	var el := f.power_el()
-	_dial(Vector2(x - 62, y), 40.0, f.power, BattleFX.col(el), str(Game.planet(Game.planet_index(el))["strength"]), font, Prefs.name_of("power"), str(ArenaSim.POWER[el]["name"]))
+	var hyper := f.hybrid() and (f.hyper >= 1.0 or f.hyper_t > 0.0)
+	# the strength
+	_plate(at, 46.0, hyper or f.power >= 1.0, HYPER_COL if hyper else BattleFX.col(el))
+	draw_arc(at, 36.0, 0, TAU, 48, Color(0.9, 0.85, 0.7, 0.16), 6.0, true)
+	draw_arc(at, 36.0, -PI * 0.5, -PI * 0.5 + TAU * clampf(f.power, 0.0, 1.0), 48, BattleFX.col(el), 6.0, true)
 	if f.hybrid():
-		_dial(Vector2(x + 62, y), 40.0, 1.0 if f.hyper_t > 0.0 else f.hyper, HYPER_COL, "", font, Prefs.name_of("hyper"), "Hypercharge" if f.hyper_t <= 0.0 else "%.0f s" % ceilf(f.hyper_t))
+		var k := clampf(f.hyper_t / (ArenaSim.HYPER_TIME + f.els.size()), 0.0, 1.0) if f.hyper_t > 0.0 else clampf(f.hyper, 0.0, 1.0)
+		draw_arc(at, 45.0, 0, TAU, 56, Color(0.9, 0.85, 0.7, 0.16), 6.0, true)
+		draw_arc(at, 45.0, -PI * 0.5, -PI * 0.5 + TAU * k, 56, HYPER_COL, 6.0, true)
+	if hyper:
 		for i in f.els.size():
 			var a := -PI * 0.5 + i * TAU / f.els.size()
-			Art.draw_strength_icon(self, str(Game.planet(Game.planet_index(str(f.els[i])))["strength"]), Vector2(x + 62, y) + Vector2.from_angle(a) * 15.0, 11.0)
-	# which strength comes after this one
-	if f.hybrid():
-		var nx := str(f.els[(f.turn + 1) % f.els.size()])
-		Art.draw_strength_icon(self, str(Game.planet(Game.planet_index(nx))["strength"]), Vector2(x - 122, y + 18), 11.0)
-		_write(font, Vector2(x - 152, y + 42), "next", 60, 11, UI.SOFT)
+			Art.draw_strength_icon(self, str(Game.planet(Game.planet_index(str(f.els[i])))["strength"]), at + Vector2.from_angle(a) * 14.0, 12.0)
+	else:
+		Art.draw_strength_icon(self, str(Game.planet(Game.planet_index(el))["strength"]), at, 22.0)
+	_key(at + Vector2(0, -52), Prefs.name_of("power"), hyper or f.power >= 1.0)
+	_write(font, at + Vector2(-90, 66.0), "%.0f s" % ceilf(f.hyper_t) if f.hyper_t > 0.0 else "Hypercharge" if hyper else str(ArenaSim.POWER[el]["name"]), 180, 14, UI.TEXT if hyper or f.power >= 1.0 else UI.SOFT)
+	# the attack: one piece of the ring for every shot
+	var at2 := at + Vector2(-124.0, 8.0)
+	_plate(at2, 36.0, false, UI.GOLD)
+	for i in 3:
+		var from := -PI * 0.5 + i * TAU / 3.0 + 0.10
+		draw_arc(at2, 32.0, from, from + TAU / 3.0 - 0.20, 20, Color(0.9, 0.85, 0.7, 0.16), 6.0, true)
+		if f.ammo > i:
+			draw_arc(at2, 32.0, from, from + (TAU / 3.0 - 0.20) * clampf(f.ammo - i, 0.0, 1.0), 20, Color("#ffb03a") if f.ammo >= i + 1 else Color("#8a6a3a"), 6.0, true)
+	Art.draw_strength_icon(self, str(Game.planet(Game.planet_index(f.kind))["strength"]) if f.kind != "" else "", at2, 15.0)
+	_key(at2 + Vector2(0, -40), Prefs.name_of("attack"), f.ammo >= 1.0)
+	_write(font, at2 + Vector2(-90, 58.0), "Attack", 180, 14, UI.TEXT if f.ammo >= 1.0 else UI.SOFT)
+	# the other keys, small
+	_write(font, Vector2(16, size.y - 16.0), "Q  another creature     F  call the others     Esc  menu", 460, 13, Color(UI.SOFT, 0.75), HORIZONTAL_ALIGNMENT_LEFT)
 	if hint != "":
-		_write(font, Vector2(0, size.y - 40.0), hint, size.x, 17, UI.TEXT)
+		_hint(font)
 
 
-func _dial(c: Vector2, r: float, k: float, col: Color, icon: String, font: Font, key: String, what: String) -> void:
-	var full := k >= 1.0
-	draw_circle(c, r + 4.0, Color(0.05, 0.045, 0.04, 0.85), true, -1.0, true)
+## One line about what to press now: the key as a cap, the words beside it
+func _hint(font: Font) -> void:
+	var key := hint.get_slice("|", 0)
+	var txt := hint.get_slice("|", 1)
+	var wk := maxf(30.0, font.get_string_size(key, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.fs(18)).x + 22.0) if key != "" else 0.0
+	var wt := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.fs(18)).x
+	var w := wk + wt + (14.0 if key != "" else 0.0)
+	var x := (size.x - w) * 0.5
+	var y := size.y - 118.0
+	draw_rect(Rect2(x - 16, y - 8, w + 32, 46), Color(0.06, 0.055, 0.05, 0.85))
+	draw_rect(Rect2(x - 16, y + 36, w + 32, 2), Color(UI.GOLD, 0.7))
+	if key != "":
+		draw_rect(Rect2(x, y, wk, 30), Color("#efe4c8"))
+		draw_string(font, Vector2(x, y + 21), key, HORIZONTAL_ALIGNMENT_CENTER, wk, UI.fs(18), Color("#2a2420"))
+		x += wk + 14.0
+	draw_string(font, Vector2(x, y + 21), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, UI.fs(18), UI.TEXT)
+
+
+func _plate(c: Vector2, r: float, full: bool, col: Color) -> void:
+	draw_circle(c, r + 5.0, Color(0.05, 0.045, 0.04, 0.85), true, -1.0, true)
 	if full:
-		draw_circle(c, r, Color(col, 0.30 + 0.12 * sin(t * 6.0)), true, -1.0, true)
-	draw_arc(c, r, -PI * 0.5, -PI * 0.5 + TAU * clampf(k, 0.0, 1.0), 48, col if full else Color(col, 0.75), 6.0, true)
-	draw_arc(c, r, 0, TAU, 48, Color(0.9, 0.85, 0.7, 0.18), 1.5, true)
-	if icon != "":
-		Art.draw_strength_icon(self, icon, c, r * 0.56)
-	_write(font, c + Vector2(-90, r + 18.0), what, 180, 13, UI.TEXT if full else UI.SOFT)
-	var kw := 20.0 + key.length() * 6.0
-	draw_rect(Rect2(c + Vector2(-kw * 0.5, -r - 15.0), Vector2(kw, 17)), Color("#efe4c8") if full else Color(0.58, 0.54, 0.46))
-	draw_string(font, c + Vector2(-kw * 0.5, -r - 2.0), key, HORIZONTAL_ALIGNMENT_CENTER, kw, UI.fs(11), Color("#2a2420"))
+		draw_circle(c, r, Color(col, 0.30 + 0.14 * sin(t * 6.0)), true, -1.0, true)
+
+
+func _key(c: Vector2, key: String, on: bool) -> void:
+	var kw := 22.0 + key.length() * 7.0
+	draw_rect(Rect2(c - Vector2(kw * 0.5, 10.0), Vector2(kw, 20)), Color("#efe4c8") if on else Color(0.58, 0.54, 0.46))
+	draw_string(UI.bold_font(), c + Vector2(-kw * 0.5, 5.0), key, HORIZONTAL_ALIGNMENT_CENTER, kw, UI.fs(13), Color("#2a2420"))
 
 
 func _exit_tree() -> void:

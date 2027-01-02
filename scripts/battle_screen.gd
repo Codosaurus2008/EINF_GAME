@@ -1749,7 +1749,8 @@ func _battle_meadow(pid: String, into: Node3D, m: ArenaMap) -> void:
 			fb.append_array(PackedFloat32Array([cos(a) * s, 0, sin(a) * s, p.x + 0.15, 0, s, 0, 0.0, -sin(a) * s, 0, cos(a) * s, p.y + 0.1, 1, 1, 1, 1, fc.r, fc.g, fc.b, 1.0]))
 			fbuf[q] = fb
 	for i in 3:
-		var tm := Meadow.tuft_mesh(rng, 14, 2)
+		# (Jan 2: a blade is one triangle, from 15 m above nobody sees that it does not bend)
+		var tm := Meadow.tuft_mesh(rng, 14, 1)
 		tm.surface_set_material(0, mat)
 		_field_mm(tm, bufs[i], 16, into)
 	for q in fl.size():
@@ -2027,12 +2028,12 @@ func _first_guides() -> void:
 
 
 # ================================================================== friendly fights (Dec 30)
-const HOW := "Win %d combats before your %d lives are gone, and %s is free.\n\n1. Prepare (%d s): take creatures from the shop and put them on your side of the arena (below). Click one of them: that is the one you will steer.\n\n2. Fight in the arena, every creature for itself:\nW A S D run,  mouse aim,  left button attack\nright button or Space: hold = aim its strength, let go = use it\nE hypercharge (hybrids),  Q steer another one,  F call the others\nRocks stop everything, crates break, nobody sees you in tall grass.\n\n3. A won combat brings battle coins, a lost one costs a life."
+const HOW := "Win %d combats before your %d lives are gone, and %s is free.\n\n1. Prepare (%d s): take creatures from the shop and put them on your side of the arena (below). Click one of them: that is the one you will steer.\n\n2. Fight in the arena, every creature for itself:\nW A S D or the arrows: run\nSpace or the left mouse button, held: attack. Your creature aims by itself\nE or the right button: its strength, when the ring is full. Hybrids also fill a gold ring: then E is the hypercharge\nQ steer another one,  F call the others\nRocks stop everything, crates break, nobody sees you in tall grass.\n\n3. A won combat brings battle coins, a lost one costs a life."
 const VEILS := "From Mycelia on, the Umbra wear veils. A veil lets almost nothing through - until a creature hits it that carries the element the veil was made against. Then it is torn for a few seconds, for everybody.\n\nWhich element that is stands here, for every combat another one. So you need creatures from every planet; a hybrid can tear the veils of all its elements."
 const FRIENDLY_INFO := "One combat against the team a friend has left behind - they do not have to be there.\n\nTake up to five of your creatures (below) and drag them where they shall stand. Drop one on the cards to put it back.\n\nThe weaker team is lifted until both are equally strong. So it does not matter who has played longer: it is decided in the arena. You steer one creature, the others and your friend's whole team think for themselves.\n\nThe first fight against a friend every day makes your friendship grow, and the first win of the day pays shards."
 
 
-const TRAINING := "Learn to fight here, as often as you like: nothing can be lost.\n\nW A S D run,  mouse aim,  left button attack (three shots, then they fill up again)\n\nEvery hit fills your strength: hold the right button or Space to aim it, let go to use it. A hybrid takes turns with the strengths of its elements, and when its hypercharge is full, E sets them all free at once.\n\nQ steers another creature, F calls the others to you. Nobody sees you in tall grass. Wounds close when nobody hurts you for three seconds."
+const TRAINING := "Learn to fight here, as often as you like: nothing can be lost.\n\nRun with W A S D or the arrows, and hold Space or the left mouse button to attack. Your creature aims by itself. Three shots, then they fill up again.\n\nEvery hit fills its strength: press E or the right mouse button. A hybrid takes turns with the strengths of its elements, and when its gold ring is full, E sets them all free at once.\n\nWould you rather aim yourself? Esc, then Mouse and keys.\n\nQ steers another creature, F calls the others to you. Nobody sees you in tall grass. Wounds close when nobody hurts you for three seconds."
 var guide_b: Control = null
 
 

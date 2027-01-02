@@ -23,6 +23,7 @@ var feet_z := Vector2(0.3, -0.3) # where its front and its hind feet stand
 var soles: Array = []            # [lower leg, the sole of its foot]: the lowest one always touches the ground
 var wide := 0.3                  # half its width: so high it lies on its side
 var how := ""                    # the attack it is doing
+var kick := 0.0                  # (Jan 2) thrown back a little by its own shot, 1 .. 0, while it goes on running
 var reach := 0.45                # how far away its victim is (its own units)
 var side := 1.0                  # falls and flinches to this side
 var _q: Array[Quaternion] = []
@@ -201,6 +202,13 @@ func _body(delta: float, moving: float) -> void:
 			up = 0.17 * size * absf(sin(j * PI))
 			tall += 0.05 * re3 - 0.08 * (1.0 - absf(sin(j * PI))) * _s(0.58, 0.62, u) * (1.0 - _s(0.95, 1.0, u))
 			about = feet_z.y
+	if kick > 0.004:
+		pitch -= 0.22 * kick
+		go -= 0.12 * size * kick
+		tall -= 0.09 * kick
+		kick *= exp(-delta * 9.0)
+	else:
+		kick = 0.0
 	if flash > 0.0 or _hit > 0.0:
 		_hit = flash if flash > 0.01 else 0.0
 		for m: ShaderMaterial in skin_mats:

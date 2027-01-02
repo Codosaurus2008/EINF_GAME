@@ -110,9 +110,9 @@ deep water, a mountain) gives the creature a small trait. What the parents look 
 **In a battle**
 | Key | What it does |
 |---|---|
-| W A S D, mouse, left button | run, aim, attack (hold) |
-| Right button or Space | hold: aim the strength, let go: use it |
-| E | hypercharge (hybrids) |
+| W A S D or the arrows | run |
+| Space or left button | attack (hold): your creature aims by itself |
+| E or right button | its strength; when the gold ring is full, the hypercharge (hybrids) |
 | Q / F | steer another creature / call the others to you |
 
 **On foot**

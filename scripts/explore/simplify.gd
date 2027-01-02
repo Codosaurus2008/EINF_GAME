@@ -41,6 +41,33 @@ static func light(src: Mesh, keep := 0.3, at_least := 60) -> Mesh:
 	return _cache[key]
 
 
+## (Jan 2) Which triangles a mesh needs when it is small on the screen: about `keep` of them, as a list of its
+## own points. Empty: it has so few that nothing can go
+static func fewer(arr: Array, keep := 0.28, at_least := 24) -> PackedInt32Array:
+	var nv := (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+	var full := PackedInt32Array()
+	if arr[Mesh.ARRAY_INDEX] != null:
+		full = arr[Mesh.ARRAY_INDEX]
+	if full.is_empty():
+		full = PackedInt32Array(range(nv))
+	if full.size() < at_least * 6:
+		return PackedInt32Array()
+	var a := []
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX] = arr[Mesh.ARRAY_VERTEX]
+	a[Mesh.ARRAY_NORMAL] = arr[Mesh.ARRAY_NORMAL]
+	a[Mesh.ARRAY_INDEX] = full
+	var im := ImporterMesh.new()
+	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, a)
+	im.generate_lods(60.0, 25.0, [])
+	var best := PackedInt32Array()
+	for l in im.get_surface_lod_count(0):
+		var ids := im.get_surface_lod_indices(0, l)
+		if ids.size() >= at_least * 3 and ids.size() < full.size() * 0.75 and (best.is_empty() or absf(ids.size() - full.size() * keep) < absf(best.size() - full.size() * keep)):
+			best = ids
+	return best
+
+
 ## Drops the points no triangle uses any more
 static func _compact(arr: Array) -> void:
 	var ids: PackedInt32Array = arr[Mesh.ARRAY_INDEX]

@@ -45,9 +45,34 @@ func _ready() -> void:
 		scale_now = 0.9
 		vp.msaa_3d = Viewport.MSAA_2X
 	vp.scaling_3d_scale = scale_now
+	if who == "BattleScreen":
+		RenderingServer.viewport_set_measure_render_time(vp.get_viewport_rid(), true)
+		RenderingServer.viewport_set_measure_render_time(get_tree().root.get_viewport_rid(), true)
+
+
+var tried := 0.0                # just made coarser: has it helped?
+var before := 60.0
+var was_scale := 1.0
+var calm := 0.0
+
+
+## What takes the time (battles only): this picture and the page over it, processor / graphics chip
+func _where() -> String:
+	if who != "BattleScreen":
+		return ""
+	var a := vp.get_viewport_rid()
+	var b := get_tree().root.get_viewport_rid()
+	return " · 3D %.1f / %.1f ms, page %.1f / %.1f ms, scripts %.1f ms, %d draws, %d k triangles" % [
+		RenderingServer.viewport_get_measured_render_time_cpu(a), RenderingServer.viewport_get_measured_render_time_gpu(a),
+		RenderingServer.viewport_get_measured_render_time_cpu(b), RenderingServer.viewport_get_measured_render_time_gpu(b),
+		Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000]
 
 
 func _exit_tree() -> void:
+	if who == "BattleScreen" and not Game.autotest and is_inside_tree():
+		RenderingServer.viewport_set_measure_render_time(get_tree().root.get_viewport_rid(), false)
 	if who != "" and _told and not Game.autotest and is_instance_valid(vp):
 		Gfx.last["menu|%s|%s" % [who, Gfx.mode]] = [snappedf(scale_now, 0.01), int(vp.msaa_3d)]
 		Gfx.save()
@@ -78,9 +103,21 @@ func _process(delta: float) -> void:
 	if _said > 20.0 or not _told and _said > 4.0:
 		_told = true
 		_said = 0.0
-		print("PERF menu picture %s: %d pictures per second at %.2f of the screen, edges %dx" % [who, int(fps), scale_now, [1, 2, 4, 8][vp.msaa_3d]])
+		print("PERF menu picture %s: %d pictures per second at %.2f of the screen, edges %dx" % [who, int(fps), scale_now, [1, 2, 4, 8][vp.msaa_3d]] + _where())
 	frames = 0
 	secs = 0.0
+	# (Jan 2) a coarser picture that is not quicker is only coarser: then something else takes the time, and the
+	# size stays as it is. (It used to jump between two sizes for the whole battle)
+	if tried > 0.0:
+		tried = 0.0
+		if fps < before * 1.08:
+			scale_now = minf(was_scale, 1.0)
+			vp.scaling_3d_scale = scale_now
+			calm = 45.0
+			return
+	calm = maxf(0.0, calm - 0.6)
+	if calm > 0.0 and fps > 24.0:
+		return
 	# (hardly coarser than the screen, also in a "fluid" picture: here you look at the creatures from
 	# close by - more only if it would jerk otherwise)
 	var least := 0.88 if fps > 30.0 else Gfx.low()
@@ -90,6 +127,9 @@ func _process(delta: float) -> void:
 		Prof.note("edges 2x")
 	elif fps < 49.0 and scale_now > least:
 		top = maxf(least, scale_now - 0.05)
+		before = fps
+		was_scale = scale_now
+		tried = 1.0
 		scale_now = maxf(least, scale_now - (0.15 if fps < 34.0 else 0.08))
 		good = 0.0
 		vp.scaling_3d_scale = scale_now

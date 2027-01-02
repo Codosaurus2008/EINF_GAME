@@ -912,6 +912,7 @@ func _growth(e: String, second: bool) -> Array:
 		if kind == "fungus":
 			var f := Fungi.mushroom(r2, 1.0, c, Color(GROW[e][2]), 0)
 			var mi0 := Fungi.node(f, Color(GROW[e][2]), 1.2)
+			mi0.mesh.set_meta("few", Simplify.fewer(Geo.arrays(mi0.mesh, 0)))
 			_pool[key] = [mi0.mesh, mi0.material_override if mi0.material_override else mi0.mesh.surface_get_material(0), 0.8 / maxf(mi0.mesh.get_aabb().size.y, 0.05)]
 			mi0.free()
 		else:
@@ -929,6 +930,7 @@ func _growth(e: String, second: bool) -> Array:
 			var am := ArrayMesh.new()
 			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 			Geo.keep(am, arr)
+			am.set_meta("few", Simplify.fewer(arr))
 			_pool[key] = [am, Minerals.material(kd, 400.0, Color.WHITE, true, float(o[3]), float(o[4])), 1.0]
 	var e2: Array = _pool[key]
 	return [e2[0], e2[1], float(e2[2]) * float(o[2])]
@@ -951,12 +953,36 @@ func _finish_growth() -> void:
 		var b: Array = batch[key]
 		var mi := MeshInstance3D.new()
 		var am := ArrayMesh.new()
-		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, Geo.merge(b[1]))
+		# (Jan 2) and a simpler version for the battles: there a whole creature is a hundred points high, and all
+		# these crystals and leaves were two thirds of what the graphics chip had to draw
+		var all := Geo.merge(b[1])
+		var few := _few(b[1])
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, all, [], {0.02: few} if few.size() < (all[Mesh.ARRAY_INDEX] as PackedInt32Array).size() * 0.8 else {})
 		mi.mesh = am
 		mi.material_override = b[0]
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		(b[2] as Node3D).add_child(mi)
 	batch.clear()
+
+
+static func _few(parts: Array) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	var base := 0
+	for p: Array in parts:
+		var a := Geo.arrays(p[0])
+		var nv := (a[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+		var ids: PackedInt32Array = (p[0] as Mesh).get_meta("few", PackedInt32Array())
+		if ids.is_empty():
+			ids = a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+			if ids.is_empty():
+				ids = PackedInt32Array(range(nv))
+		var at := out.size()
+		out.append_array(ids)
+		if base > 0:
+			for i in range(at, out.size()):
+				out[i] += base
+		base += nv
+	return out
 
 
 static func _aim(d: Vector3, roll: float) -> Basis:

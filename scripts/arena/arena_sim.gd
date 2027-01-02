@@ -26,6 +26,7 @@ const VEIL_LETS := 0.32              # so much of a hit gets through a veil
 const VEIL_TORN := 5.5               # s it stays torn after a hit with its element
 const BUSH_SEE := 2.7                # from so near one sees into a bush
 const SCRAP_TIME := 8.0              # s a wall of scrap stands
+const BEND := 1.5                    # rad/s the shots of the steered creature bend towards whom it aims at
 const HYPER_TIME := 4.0              # s, and one more for every element
 
 ## The attacks: n shots in a fan (rad), or one after the other (burst); range m, v m/s, r half width,
@@ -151,6 +152,7 @@ class Shot:
 	var age := 0.0
 	var hit := {}
 	var done := false
+	var seek: Fighter = null         # (Jan 2) the shots of the creature you steer bend a little towards this one
 
 
 var map := ArenaMap.new()
@@ -166,6 +168,7 @@ var shot_id := 0
 var burn_tick := 0.0
 var night_at := NIGHT_AT
 var heat := {}                       # team -> who its bots go for together: idx -> how many
+var wanted: Fighter = null           # whom the steered creature aims at (see ArenaAim)
 var scrap: Array = []                # walls of scrap: [cell, what was there, s left]
 
 
@@ -432,6 +435,9 @@ func _act(f: Fighter, dt: float) -> void:
 		var g := f.go.limit_length(1.0)
 		if g.length() > 0.05 or f.push.length() > 0.1:
 			f.pos = map.slide(f.pos, g * pace(f) * dt + f.push * dt, f.r * 0.8)
+			# (Jan 2) you run straight into a rock: it goes around it by itself, if that is not far
+			if f.brain == null and g.length() > 0.3 and f.pos.distance_to(was) < 0.4 * pace(f) * g.length() * dt:
+				f.pos = map.slide(f.pos, map.around(f.pos, g.normalized(), f.r * 0.8) * pace(f) * dt, f.r * 0.8)
 		if f.aim.length() > 0.05 and (f.fire or f.wait > 0.0 or f.burst.size() > 0):
 			f.face = f.aim.normalized()
 		elif g.length() > 0.1:
@@ -471,8 +477,12 @@ func _apart() -> void:
 			var want := (a.r + b.r) * 0.92
 			if l < want:
 				var n := d / l if l > 0.01 else Vector2.DOWN
-				a.pos = map.push_out(a.pos - n * (want - l) * 0.5, a.r * 0.8)
-				b.pos = map.push_out(b.pos + n * (want - l) * 0.5, b.r * 0.8)
+				# (friends step aside for the one you steer, they do not push it around)
+				var k := 0.5
+				if a.team == b.team and (a.brain == null) != (b.brain == null):
+					k = 0.0 if a.brain == null else 1.0
+				a.pos = map.push_out(a.pos - n * (want - l) * k, a.r * 0.8)
+				b.pos = map.push_out(b.pos + n * (want - l) * (1.0 - k), b.r * 0.8)
 
 
 # ------------------------------------------------------------------ attacks
@@ -525,6 +535,8 @@ func _shoot(f: Fighter, dir: Vector2, share: float, crit: bool, dist: float) -> 
 		s.area = float(a["area"])
 		s.to = f.pos + dir * dist
 		s.left = s.pos.distance_to(s.to)
+	elif f.brain == null and wanted != null and absf(dir.angle_to(wanted.pos - f.pos)) < 0.25:
+		s.seek = wanted
 	shots.append(s)
 	events.append({"type": "shot", "shot": s})
 	return s
@@ -544,6 +556,10 @@ func _fly(dt: float) -> void:
 					if o.alive and o.team != s.src.team and o.leap.is_empty() and o.pos.distance_to(s.to) < s.area + o.r * 0.6:
 						_hit(s.src, o, s.dmg, s.crit, s.slow)
 			continue
+		if s.seek != null and s.seek.alive and not s.hit.has(s.seek.idx):
+			var off := s.dir.angle_to(s.seek.pos - s.pos)
+			if absf(off) < 1.2:
+				s.dir = s.dir.rotated(clampf(off, -BEND * dt, BEND * dt))
 		var go := minf(s.v * dt, s.left)
 		var n := maxi(1, ceili(go / 0.35))
 		for i in n:
@@ -775,6 +791,7 @@ func _power(f: Fighter, el: String) -> void:
 			s.r = 0.5
 			s.dmg = d * 2.0
 			s.siege = true
+			s.seek = wanted if f.brain == null else null
 			shots.append(s)
 			events.append({"type": "shot", "shot": s})
 		"voltara":

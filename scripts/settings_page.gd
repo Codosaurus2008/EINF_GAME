@@ -42,6 +42,7 @@ func _fill() -> void:
 	for c in body.get_children():
 		body.remove_child(c)
 		c.queue_free()
+	body.add_theme_constant_override("separation", 8 if tab == "keys" else 12)
 	match tab:
 		"sound":
 			_sound()
@@ -123,11 +124,17 @@ func _keys() -> void:
 		func(o: String) -> void:
 			Prefs.invert = o == "i"
 			Prefs.save())
+	body.add_child(UI.caption("Aiming in battles  ·  ПРИЦЕЛ", UI.GOLD))
+	_choice([["auto", "By itself", "Your creature aims for you: you run and press attack"], ["hand", "By hand", "You aim with the mouse"]],
+		func(o: String) -> bool: return Prefs.by_hand == (o == "hand"),
+		func(o: String) -> void:
+			Prefs.by_hand = o == "hand"
+			Prefs.save())
 	body.add_child(UI.caption("Keys  ·  КЛАВИШИ", UI.GOLD))
 	var grid := GridContainer.new()
 	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 8)
+	grid.add_theme_constant_override("v_separation", 2)
 	body.add_child(grid)
 	for a: Array in Prefs.ACTIONS:
 		var id := str(a[0])
@@ -140,14 +147,17 @@ func _keys() -> void:
 			_fill())
 		grid.add_child(b)
 	note = UI.label("Click a key, then press the new one." if waiting == "" else "Press the new key (Esc: leave it)", 14, UI.SOFT)
-	body.add_child(note)
+	note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var last := HBoxContainer.new()
+	last.add_child(note)
+	body.add_child(last)
 	var std := UI.button("Everything as it was", UI.GREY.lightened(0.4), Vector2(210, 36), 14)
-	std.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	std.pressed.connect(func() -> void:
 		Prefs.standard()
 		waiting = ""
 		_fill())
-	body.add_child(std)
+	last.add_child(std)
 
 
 func _input(event: InputEvent) -> void:

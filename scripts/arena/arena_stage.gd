@@ -232,7 +232,7 @@ func _grass(rng: RandomNumberGenerator, k: Array) -> void:
 		var buf: PackedFloat32Array = bufs[i]
 		if buf.is_empty():
 			continue
-		var tm := Meadow.tuft_mesh(rng, 20, 4)
+		var tm := Meadow.tuft_mesh(rng, 20, 3)
 		tm.surface_set_material(0, mat)
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D

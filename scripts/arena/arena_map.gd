@@ -205,6 +205,17 @@ func slide(p: Vector2, d: Vector2, r: float) -> Vector2:
 	return p
 
 
+## Something is in the way of dir: to which side is it shorter around it? (ZERO = too far)
+func around(p: Vector2, dir: Vector2, r: float) -> Vector2:
+	var side := dir.orthogonal()
+	for i in range(1, 13):
+		for s: Vector2 in [side, -side]:
+			var q := p + s * i * 0.14
+			if walk_clear(p, q, r) and walk_clear(q, q + dir * 0.9, r):
+				return s
+	return Vector2.ZERO
+
+
 func push_out(p: Vector2, r: float) -> Vector2:
 	var lim := Vector2(W, H) * TILE * 0.5 - Vector2(r, r)
 	p = p.clamp(-lim, lim)
